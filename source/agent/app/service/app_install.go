@@ -22,6 +22,8 @@ import (
 	"github.com/1Panel-dev/1Panel/agent/buserr"
 	"github.com/1Panel-dev/1Panel/agent/constant"
 	"github.com/1Panel-dev/1Panel/agent/global"
+	"github.com/1Panel-dev/1Panel/agent/i18n"
+	"github.com/1Panel-dev/1Panel/agent/utils/ai_tools/vllm"
 	"github.com/1Panel-dev/1Panel/agent/utils/common"
 	"github.com/1Panel-dev/1Panel/agent/utils/compose"
 	"github.com/1Panel-dev/1Panel/agent/utils/docker"
@@ -29,9 +31,11 @@ import (
 	"github.com/1Panel-dev/1Panel/agent/utils/files"
 	"github.com/1Panel-dev/1Panel/agent/utils/nginx"
 	"github.com/docker/docker/api/types/container"
+	"github.com/google/uuid"
 	"github.com/joho/godotenv"
 	"github.com/pkg/errors"
 	"gopkg.in/yaml.v3"
+	"gorm.io/gorm"
 )
 
 type AppInstallService struct {
@@ -50,6 +54,7 @@ type IAppInstallService interface {
 	GetServices(key string) ([]response.AppService, error)
 	GetUpdateVersions(req request.AppUpdateVersion) ([]dto.AppVersion, error)
 	GetParams(id uint) (*response.AppConfig, error)
+	GetUpgradePreview(id uint) (*response.AppConfig, error)
 	ChangeAppPort(req request.PortUpdate) error
 	GetDefaultConfigByKey(key, name string) (string, error)
 	DeleteCheck(installId uint) ([]dto.AppResource, error)
@@ -92,6 +97,23 @@ func (a *AppInstallService) PageWithContext(ctx context.Context, req request.App
 	)
 	opts = append(opts, repo.WithOrderRuleBy("favorite", "descending"))
 	opts = append(opts, repo.WithOrderRuleBy("sort_order", "ascending"))
+	if req.AppStore || req.Update {
+		clusterKeys := constant.ClusterAppKeys()
+		excluded := appRepo.WithKeyIn(clusterKeys)
+		if req.AppStore {
+			excluded = appRepo.WithKeyOrTypeIn(clusterKeys, []string{
+				constant.RuntimePHP, constant.RuntimeNode, constant.RuntimeJava,
+				constant.RuntimeGo, constant.RuntimePython, constant.RuntimeDotNet,
+			})
+		}
+		appIDs, err := appRepo.GetIDs(ctx, excluded)
+		if err != nil {
+			return 0, nil, err
+		}
+		if len(appIDs) > 0 {
+			opts = append(opts, appInstallRepo.WithAppIdsNotIn(appIDs))
+		}
+	}
 
 	if req.Name != "" {
 		opts = append(opts, repo.WithByLikeName(req.Name))
@@ -267,6 +289,33 @@ func (a *AppInstallService) Operate(req request.AppInstalledOperate) error {
 	if err != nil {
 		return err
 	}
+	if req.Operate == constant.Upgrade && constant.IsClusterApp(install.App.Key) {
+		return buserr.New("ErrClusterAppOnly")
+	}
+	var unlockClusterOperation func()
+	if constant.IsClusterApp(install.App.Key) {
+		switch req.Operate {
+		case constant.Start, constant.Stop, constant.Restart, constant.Rebuild, constant.Delete:
+			unlock, err := LockAppOperation(install.ID)
+			if err != nil {
+				return err
+			}
+			unlockClusterOperation = unlock
+			defer func() {
+				if unlockClusterOperation != nil {
+					unlockClusterOperation()
+				}
+			}()
+			if err := GuardClusterRestore(install); err != nil {
+				return err
+			}
+			if req.Operate == constant.Start || req.Operate == constant.Restart || req.Operate == constant.Rebuild {
+				if err := guardClusterStart(install); err != nil {
+					return err
+				}
+			}
+		}
+	}
 	if install.App.Key == "ollama" || install.App.Key == "vllm" {
 		if req.Operate != constant.Upgrade {
 			if _, loaded := appUpgradeLocks.LoadOrStore(install.ID, struct{}{}); loaded {
@@ -294,31 +343,24 @@ func (a *AppInstallService) Operate(req request.AppInstalledOperate) error {
 	if !req.ForceDelete && !files.NewFileOp().Stat(install.GetPath()) {
 		return buserr.New("ErrInstallDirNotFound")
 	}
-	dockerComposePath := install.GetComposePath()
+	if req.TrackClusterLifecycle {
+		if unlockClusterOperation == nil {
+			return buserr.New("ErrInvalidParams")
+		}
+		if err := operateTrackedClusterLifecycle(install, req, unlockClusterOperation); err != nil {
+			return err
+		}
+		unlockClusterOperation = nil
+		return nil
+	}
 	if (req.UseLifecycleScripts || install.App.Key == "ollama" || install.App.Key == "vllm") && (req.Operate == constant.Start || req.Operate == constant.Stop || req.Operate == constant.Restart) {
 		return operateAppTask(install, req, nil)
 	}
 	switch req.Operate {
 	case constant.Rebuild:
-		return rebuildApp(install, req.TaskID, nil)
-	case constant.Start:
-		out, err := compose.Up(dockerComposePath)
-		if err != nil {
-			return handleErr(install, err, out)
-		}
-		return syncAppInstallStatus(&install, false)
-	case constant.Stop:
-		out, err := compose.Stop(dockerComposePath)
-		if err != nil {
-			return handleErr(install, err, out)
-		}
-		return syncAppInstallStatus(&install, false)
-	case constant.Restart:
-		out, err := compose.Restart(dockerComposePath)
-		if err != nil {
-			return handleErr(install, err, out)
-		}
-		return syncAppInstallStatus(&install, false)
+		return rebuildApp(install, req.TaskID, nil, nil)
+	case constant.Start, constant.Stop, constant.Restart:
+		return applyAppLifecycle(install, req.Operate)
 	case constant.Delete:
 		deleteReq := request.AppInstallDelete{
 			Install:             install,
@@ -355,6 +397,98 @@ func (a *AppInstallService) Operate(req request.AppInstalledOperate) error {
 	default:
 		return errors.New("operate not support")
 	}
+}
+
+func applyAppLifecycle(install model.AppInstall, operation constant.AppOperate) error {
+	composePath := install.GetComposePath()
+	var output string
+	var err error
+	switch operation {
+	case constant.Start:
+		output, err = compose.Up(composePath)
+	case constant.Stop:
+		output, err = compose.Stop(composePath)
+	case constant.Restart:
+		output, err = compose.Restart(composePath)
+	default:
+		return buserr.New("ErrInvalidParams")
+	}
+	if err != nil {
+		return handleErr(install, err, output)
+	}
+	return syncAppInstallStatus(&install, false)
+}
+
+func operateTrackedClusterLifecycle(install model.AppInstall, req request.AppInstalledOperate, unlock func()) error {
+	id, err := uuid.Parse(req.TaskID)
+	if err != nil || id == uuid.Nil || id.String() != req.TaskID {
+		return buserr.New("ErrInvalidParams")
+	}
+	var operation string
+	switch req.Operate {
+	case constant.Rebuild:
+		return rebuildApp(install, req.TaskID, nil, unlock)
+	case constant.Start:
+		operation = "Run"
+		install.Status = constant.StatusStarting
+	case constant.Stop:
+		operation = "Stop"
+	case constant.Restart:
+		operation = task.TaskRestart
+		install.Status = constant.StatusRestarting
+	default:
+		return buserr.New("ErrInvalidParams")
+	}
+	operationTask, err := newAppInstanceTask(install, operation, req.TaskID)
+	if err != nil {
+		return err
+	}
+	operationTask.AddSubTaskWithOps(operationTask.Name, func(t *task.Task) error {
+		t.Log(operationTask.Name)
+		redact := clusterInstallDiagnosticRedactor(install.Env, nil)
+		if req.Operate == constant.Stop {
+			if err := compose.LifecycleWithTask(install.GetComposePath(), "stop", t, redact); err != nil {
+				return err
+			}
+			return syncAppInstallStatus(&install, true)
+		}
+		install.Message = ""
+		if err := appInstallRepo.UpdateStatus(&install, false); err != nil {
+			return err
+		}
+		command := "up"
+		if req.Operate == constant.Restart {
+			command = "restart"
+		}
+		if err := compose.LifecycleWithTask(install.GetComposePath(), command, t, redact); err != nil {
+			return err
+		}
+		return completeTrackedClusterStartup(t, &install)
+	}, nil, 0, 0)
+	return operationTask.ExecuteAsync(func(err error) {
+		defer unlock()
+		if err != nil {
+			persistTrackedClusterFailure(&install, req.TaskID, err)
+		}
+	})
+}
+
+func persistTrackedClusterFailure(install *model.AppInstall, taskID string, err error) {
+	install.Status = constant.StatusUpErr
+	install.Message = clusterInstallDiagnosticRedactor(install.Env, nil)(err.Error())
+	if err := appInstallRepo.UpdateStatus(install, false); err != nil {
+		global.LOG.Warnf("save failed cluster member operation %s: %v", taskID, err)
+	}
+}
+
+func completeTrackedClusterStartup(t *task.Task, install *model.AppInstall) error {
+	t.Log(i18n.GetMsgByKey("UpgradeWaitReady"))
+	if err := waitClusterInstallReady(t, *install); err != nil {
+		return err
+	}
+	install.Status = constant.StatusRunning
+	install.Message = ""
+	return appInstallRepo.UpdateStatus(install, false)
 }
 
 func operateAppTask(install model.AppInstall, req request.AppInstalledOperate, onFailure func(error)) error {
@@ -395,7 +529,7 @@ func operateAppTask(install model.AppInstall, req request.AppInstalledOperate, o
 					return err
 				}
 			}
-			if req.UseLifecycleScripts {
+			if req.UseLifecycleScripts || (install.App.Key == vllmAppKeyForUpgrade && vllm.IsGB10Version(install.Version)) {
 				if err := runScript(t, &install, operation); err != nil {
 					return err
 				}
@@ -455,15 +589,7 @@ func operateAppTask(install model.AppInstall, req request.AppInstalledOperate, o
 }
 
 func (a *AppInstallService) UpdateAppConfig(req request.AppConfigUpdate) error {
-	installed, err := appInstallRepo.GetFirst(repo.WithByID(req.InstallID))
-	if err != nil {
-		return err
-	}
-	installed.WebUI = ""
-	if req.WebUI != "" {
-		installed.WebUI = req.WebUI
-	}
-	return appInstallRepo.Save(context.Background(), &installed)
+	return appInstallRepo.UpdateWebUI(req.InstallID, req.WebUI)
 }
 
 func (a *AppInstallService) UpdateSort(req request.AppInstallSort) error {
@@ -484,6 +610,23 @@ func (a *AppInstallService) UpdateWithBeforeRestart(req request.AppInstalledUpda
 	if err != nil {
 		return err
 	}
+	if constant.IsClusterApp(installed.App.Key) {
+		unlock, err := LockAppOperation(installed.ID)
+		if err != nil {
+			return err
+		}
+		defer unlock()
+		installed, err = appInstallRepo.GetFirst(repo.WithByID(req.InstallId))
+		if err != nil {
+			return err
+		}
+		if err := GuardClusterRestore(installed); err != nil {
+			return err
+		}
+		if err := guardClusterStart(installed); err != nil {
+			return err
+		}
+	}
 	if installed.App.Key == "ollama" || installed.App.Key == "vllm" {
 		if _, loaded := appUpgradeLocks.LoadOrStore(installed.ID, struct{}{}); loaded {
 			return buserr.New("TaskIsExecuting")
@@ -502,7 +645,7 @@ func (a *AppInstallService) UpdateWithBeforeRestart(req request.AppInstalledUpda
 	if ok {
 		portN := int(math.Ceil(port.(float64)))
 		if portN != installed.HttpPort {
-			httpPort, err := checkPort("PANEL_APP_PORT_HTTP", req.Params)
+			httpPort, err := checkPort("PANEL_APP_PORT_HTTP", req.Params, false)
 			if err != nil {
 				return err
 			}
@@ -513,7 +656,7 @@ func (a *AppInstallService) UpdateWithBeforeRestart(req request.AppInstalledUpda
 	if ok {
 		portN := int(math.Ceil(ports.(float64)))
 		if portN != installed.HttpsPort {
-			httpsPort, err := checkPort("PANEL_APP_PORT_HTTPS", req.Params)
+			httpsPort, err := checkPort("PANEL_APP_PORT_HTTPS", req.Params, false)
 			if err != nil {
 				return err
 			}
@@ -548,17 +691,17 @@ func (a *AppInstallService) UpdateWithBeforeRestart(req request.AppInstalledUpda
 	}
 
 	backupDockerCompose := installed.DockerCompose
+	if req.Advanced && req.EditCompose {
+		installed.DockerCompose = req.DockerCompose
+	}
+	if err := repairLegacyComposePrimary(&installed); err != nil {
+		return err
+	}
 	updateGPU := installed.App.Key == "ollama" && req.GPU != nil
 	if req.Advanced || updateGPU {
 		composeMap := make(map[string]interface{})
-		if req.Advanced && req.EditCompose {
-			if err = yaml.Unmarshal([]byte(req.DockerCompose), &composeMap); err != nil {
-				return err
-			}
-		} else {
-			if err = yaml.Unmarshal([]byte(installed.DockerCompose), &composeMap); err != nil {
-				return err
-			}
+		if err = yaml.Unmarshal([]byte(installed.DockerCompose), &composeMap); err != nil {
+			return err
 		}
 		if req.Advanced && !req.SkipComposeCommonConfig {
 			if err = AddDockerComposeCommonParam(composeMap, installed.ServiceName, req.AppContainerConfig, req.Params, installed.App.Key); err != nil {
@@ -617,6 +760,9 @@ func (a *AppInstallService) UpdateWithBeforeRestart(req request.AppInstalledUpda
 	}
 	backupEnvMaps := maps.Clone(oldEnvMaps)
 	MergeAppEnvironment(req.Params, oldEnvMaps)
+	if oldEnvMaps["PANEL_REDIS_HOST"] != backupEnvMaps["PANEL_REDIS_HOST"] {
+		delete(oldEnvMaps, "PANEL_REDIS_HOST_NAME")
+	}
 	paramByte, err := json.Marshal(oldEnvMaps)
 	if err != nil {
 		return err
@@ -655,7 +801,7 @@ func (a *AppInstallService) UpdateWithBeforeRestart(req request.AppInstalledUpda
 			UseLifecycleScripts: true,
 		}, restoreConfig)
 	} else {
-		err = rebuildApp(installed, req.TaskID, restoreConfig)
+		err = rebuildApp(installed, req.TaskID, restoreConfig, nil)
 	}
 	if err != nil {
 		restoreConfig(err)
@@ -722,6 +868,14 @@ func (a *AppInstallService) SyncAll(systemInit bool) error {
 			continue
 		}
 		if i.Status == constant.StatusWaitingRestart {
+			if i.RestorePending {
+				i.Status = constant.StatusInstallErr
+				i.Message = buserr.New("ErrClusterRestoreIncomplete").Error()
+				if err := appInstallRepo.UpdateStatus(&i, true); err != nil {
+					return err
+				}
+				continue
+			}
 			dockerComposePath := i.GetComposePath()
 			_, _ = compose.Up(dockerComposePath)
 			i.Status = constant.StatusRunning
@@ -753,7 +907,10 @@ func (a *AppInstallService) GetServices(key string) ([]response.AppService, erro
 			types = []string{constant.AppRedis, constant.AppRedisCluster}
 		}
 
-		dbs, _ := databaseRepo.GetList(repo.WithTypes(types))
+		dbs, err := databaseRepo.GetList(repo.WithTypes(types))
+		if err != nil {
+			return nil, err
+		}
 		if len(dbs) == 0 {
 			return res, nil
 		}
@@ -777,7 +934,11 @@ func (a *AppInstallService) GetServices(key string) ([]response.AppService, erro
 			} else {
 				service.From = constant.AppResourceRemote
 				service.Status = constant.StatusRunning
-				service.Config = map[string]string{"PANEL_DB_ROOT_PASSWORD": db.Password, "PANEL_DB_ROOT_USER": db.Username}
+				if db.Type == constant.AppRedis || db.Type == constant.AppRedisCluster {
+					service.Config = map[string]string{"PANEL_REDIS_ROOT_PASSWORD": db.Password}
+				} else {
+					service.Config = map[string]string{"PANEL_DB_ROOT_PASSWORD": db.Password, "PANEL_DB_ROOT_USER": db.Username}
+				}
 			}
 			res = append(res, service)
 		}
@@ -808,16 +969,23 @@ func (a *AppInstallService) GetServices(key string) ([]response.AppService, erro
 
 func (a *AppInstallService) GetUpdateVersions(req request.AppUpdateVersion) ([]dto.AppVersion, error) {
 	install, err := appInstallRepo.GetFirst(repo.WithByID(req.AppInstallID))
-	var versions []dto.AppVersion
 	if err != nil {
-		return versions, err
+		return nil, err
 	}
 	app, err := appRepo.GetFirst(repo.WithByID(install.AppId))
 	if err != nil {
-		return versions, err
+		return nil, err
+	}
+	return getAppUpdateVersions(app, install, req)
+}
+
+func getAppUpdateVersions(app model.App, install model.AppInstall, req request.AppUpdateVersion) ([]dto.AppVersion, error) {
+	var versions []dto.AppVersion
+	if constant.IsClusterApp(app.Key) {
+		return []dto.AppVersion{}, nil
 	}
 	var feishuLegacy, feishuConfigured, feishuChecked bool
-	details, err := appDetailRepo.GetBy(appDetailRepo.WithAppId(app.ID))
+	details, err := appDetailRepo.GetBy(appDetailRepo.WithAppId(app.ID), repo.WithAvailableAppStatus())
 	if err != nil {
 		return versions, err
 	}
@@ -870,7 +1038,7 @@ func (a *AppInstallService) GetUpdateVersions(req request.AppUpdateVersion) ([]d
 	sort.Slice(versions, func(i, j int) bool {
 		return appVersionSortBefore(app.Key, versions[i].Version, versions[j].Version)
 	})
-	if len(versions) == 0 || (req.LoadCompose != nil && !*req.LoadCompose) {
+	if (req.LoadCompose != nil && !*req.LoadCompose) || (len(versions) == 0 && req.UpdateVersion == "") {
 		return versions, nil
 	}
 	target := 0
@@ -886,10 +1054,6 @@ func (a *AppInstallService) GetUpdateVersions(req request.AppUpdateVersion) ([]d
 			return versions, buserr.New("ErrAppVersionUnavailable")
 		}
 	}
-	if app.Key == vllmAppKeyForUpgrade {
-		versions[target].DockerCompose = install.DockerCompose
-		return versions, nil
-	}
 	for _, detail := range details {
 		if detail.ID != versions[target].DetailId {
 			continue
@@ -897,7 +1061,7 @@ func (a *AppInstallService) GetUpdateVersions(req request.AppUpdateVersion) ([]d
 		if err := ensureAppDetailCompose(app, &detail); err != nil {
 			return versions, err
 		}
-		content, err := getUpgradeCompose(install, detail)
+		content, err := getUpgradeCompose(&install, detail)
 		if err != nil {
 			return versions, err
 		}
@@ -995,25 +1159,48 @@ func (a *AppInstallService) GetDefaultConfigByKey(key, name string) (string, err
 }
 
 func (a *AppInstallService) GetParams(id uint) (*response.AppConfig, error) {
+	return a.getParams(id, false)
+}
+
+func (a *AppInstallService) GetUpgradePreview(id uint) (*response.AppConfig, error) {
+	return a.getParams(id, true)
+}
+
+func (a *AppInstallService) getParams(id uint, upgradePreview bool) (*response.AppConfig, error) {
 	var (
 		params  []response.AppParam
 		appForm dto.AppForm
-		envs    = make(map[string]interface{})
 		res     response.AppConfig
 	)
 	install, err := appInstallRepo.GetFirst(repo.WithByID(id))
 	if err != nil {
 		return nil, err
 	}
+	if install.App.Key == "" {
+		return nil, buserr.New("ErrRecordNotFound")
+	}
+	res.AppKey = install.App.Key
 	detail, err := appDetailRepo.GetFirst(repo.WithByID(install.AppDetailId))
 	if err != nil {
 		return nil, err
 	}
-	if err = json.Unmarshal([]byte(detail.Params), &appForm); err != nil {
+	if detail.ID == 0 {
+		if !upgradePreview {
+			return nil, buserr.WithName("ErrInstalledVersionDetailMissing", install.Version)
+		}
+	} else if err = json.Unmarshal([]byte(detail.Params), &appForm); err != nil {
+		return nil, buserr.WithNameAndErr("ErrFileParseApp", "app_details.params", err)
+	}
+	envs, err := parseAppInstallEnv(install.Env)
+	if err != nil {
 		return nil, err
 	}
-	if err = json.Unmarshal([]byte(install.Env), &envs); err != nil {
-		return nil, err
+	if upgradePreview {
+		if err := validateAppDetailCompose([]byte(install.DockerCompose)); err != nil {
+			return nil, err
+		}
+		res.DockerCompose = install.DockerCompose
+		return currentAppComposeConfig(install, detail, &res, true)
 	}
 	for _, form := range appForm.FormFields {
 		if v, ok := envs[form.EnvKey]; ok {
@@ -1032,7 +1219,9 @@ func (a *AppInstallService) GetParams(id uint) (*response.AppConfig, error) {
 			appParam.LabelEn = form.LabelEn
 			appParam.Label = form.Label
 			appParam.Value = v
-			if form.Type == "service" {
+			if name, _ := envs["PANEL_REDIS_HOST_NAME"].(string); form.Type == "service" && form.EnvKey == "PANEL_REDIS_HOST" && name != "" {
+				appParam.ShowValue = name
+			} else if form.Type == "service" {
 				appInstall, _ := appInstallRepo.GetFirst(appInstallRepo.WithServiceName(v.(string)))
 				appParam.ShowValue = appInstall.Name
 			} else if form.Type == "select" {
@@ -1092,7 +1281,6 @@ func (a *AppInstallService) GetParams(id uint) (*response.AppConfig, error) {
 	config := getAppCommonConfig(envs)
 	config.DockerCompose = install.DockerCompose
 	res.Params = params
-	res.AppKey = install.App.Key
 	res.Name = install.Name
 	res.HttpPort = install.HttpPort
 	res.SyncModelAccount = install.SyncModelAccount
@@ -1119,36 +1307,55 @@ func (a *AppInstallService) GetParams(id uint) (*response.AppConfig, error) {
 	}
 	res.AppContainerConfig = config
 	res.HostMode = isHostModel(install.DockerCompose)
-	res.RestartPolicy = getRestartPolicy(install.DockerCompose)
+	res.RestartPolicy = getRestartPolicy(install.DockerCompose, install.ServiceName, install.App.Key)
 	res.WebUI = install.WebUI
 	res.Type = install.App.Type
-	rawCompose := install.DockerCompose
-	if install.App.Key != vllmAppKeyForUpgrade {
-		if err := ensureAppDetailCompose(install.App, &detail); err != nil {
-			var businessErr buserr.BusinessError
-			if !errors.As(err, &businessErr) || businessErr.Msg != "ErrAppVersionUnavailable" {
+	return currentAppComposeConfig(install, detail, &res, false)
+}
+
+func currentAppComposeConfig(install model.AppInstall, detail model.AppDetail, res *response.AppConfig, upgradePreview bool) (*response.AppConfig, error) {
+	res.RawCompose = install.DockerCompose
+	if install.App.Key == vllmAppKeyForUpgrade {
+		if !upgradePreview {
+			if _, err := composeEqualExceptImage(res.RawCompose, install.DockerCompose); err != nil {
 				return nil, err
 			}
-			if err := validateAppDetailCompose([]byte(install.DockerCompose)); err != nil {
-				return nil, err
-			}
-			// A removed template cannot prove the instance is unmodified.
-			res.RawCompose = install.DockerCompose
-			res.IsEdit = true
-			return &res, nil
 		}
-		rawCompose, err = getUpgradeCompose(install, detail)
-		if err != nil {
+		return res, nil
+	}
+	if detail.ID != 0 {
+		err := ensureAppDetailCompose(install.App, &detail)
+		if err == nil {
+			res.RawCompose, err = getUpgradeCompose(&install, detail)
+			if err != nil {
+				return nil, err
+			}
+			equal, err := composeEqualExceptImage(res.RawCompose, install.DockerCompose)
+			if err != nil {
+				return nil, err
+			}
+			res.IsEdit = !equal
+			return res, nil
+		}
+		var businessErr buserr.BusinessError
+		if !errors.As(err, &businessErr) {
+			return nil, err
+		}
+		localTemplateRemoved := upgradePreview && detail.Status == constant.AppTakeDown &&
+			(install.App.IsLocalApp() || install.App.IsCustomApp()) && errors.Is(businessErr.Err, os.ErrNotExist)
+		if businessErr.Msg != "ErrAppVersionUnavailable" && !localTemplateRemoved {
 			return nil, err
 		}
 	}
-	equal, err := composeEqualExceptImage(rawCompose, install.DockerCompose)
-	if err != nil {
-		return nil, err
+	// A removed template cannot prove the instance is unmodified.
+	if !upgradePreview {
+		if err := validateAppDetailCompose([]byte(install.DockerCompose)); err != nil {
+			return nil, err
+		}
 	}
-	res.RawCompose = rawCompose
-	res.IsEdit = !equal
-	return &res, nil
+	res.IsEdit = true
+	res.CurrentTemplateUnavailable = upgradePreview
+	return res, nil
 }
 
 func syncAppInstallStatus(appInstall *model.AppInstall, force bool) error {
@@ -1328,16 +1535,23 @@ func updateInstallInfoInDB(appKey, appName, param string, value interface{}) err
 }
 
 func (a *AppInstallService) GetAppInstallInfo(installID uint) (*response.AppInstallInfo, error) {
-	appInstall, _ := appInstallRepo.GetFirst(repo.WithByID(installID))
-	if appInstall.ID == 0 {
-		return &response.AppInstallInfo{
-			Status: constant.StatusDeleted,
-		}, nil
+	appInstall, err := appInstallRepo.GetFirst(repo.WithByID(installID))
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return &response.AppInstallInfo{Status: constant.StatusDeleted}, nil
+	}
+	if err != nil {
+		return nil, err
 	}
 	_ = syncAppInstallStatus(&appInstall, false)
-	appInstall, _ = appInstallRepo.GetFirst(repo.WithByID(installID))
+	appInstall, err = appInstallRepo.GetFirst(repo.WithByID(installID))
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return &response.AppInstallInfo{Status: constant.StatusDeleted}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
 	var envMap map[string]interface{}
-	err := json.Unmarshal([]byte(appInstall.Env), &envMap)
+	err = json.Unmarshal([]byte(appInstall.Env), &envMap)
 	if err != nil {
 		return nil, err
 	}
@@ -1352,6 +1566,10 @@ func (a *AppInstallService) GetAppInstallInfo(installID uint) (*response.AppInst
 		AppKey:      appInstall.App.Key,
 		Env:         envMap,
 		ComposePath: appInstall.GetComposePath(),
+	}
+	if constant.IsClusterApp(appInstall.App.Key) {
+		res.RecoveryRequired, res.RecoveryTaskID = ReadClusterUpgradeRecovery(appInstall)
+		res.RestorePending = appInstall.RestorePending
 	}
 	for k, v := range envMap {
 		if strings.Contains(strings.ToUpper(k), "PANEL_APP_PORT") {

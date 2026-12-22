@@ -160,7 +160,7 @@ class TestReadSettings(unittest.TestCase):
                 )
 
     def test_uses_sudo_snapshot_when_db_is_not_visible(self):
-        # 1Panel 的 /opt/1panel/db(本机 v2.5.1)为 0700 root:普通用户连 exists() 都为 False
+        # 1Panel 的 /opt/1panel/db(本机 v2.6.1)为 0700 root:普通用户连 exists() 都为 False
         with tempfile.TemporaryDirectory() as tmp:
             core = Path(tmp) / "core.db"
             agent = Path(tmp) / "agent.db"

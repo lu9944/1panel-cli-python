@@ -26,10 +26,11 @@
                 </template>
             </fu-table>
             <template v-if="currentViewMode === 'card'">
-                <div v-if="tableData.length" class="complex-table__card-grid">
+                <div v-if="tableData.length" ref="cardGridRef" class="complex-table__card-grid">
                     <el-card
                         v-for="(cardRow, cardIndex) in tableData"
                         :key="getRowKey(cardRow, cardIndex)"
+                        :data-card-index="cardIndex"
                         class="complex-table__card"
                         @click="handleRowClick(cardRow, undefined, $event)"
                         @contextmenu="handleRightClick(cardRow, undefined, $event)"
@@ -74,8 +75,11 @@
                                 v-for="contentColumn in cardColumns.content"
                                 :key="getColumnKey(contentColumn)"
                                 class="complex-table__card-item"
+                                :data-card-column-prop="contentColumn.props?.prop"
                             >
-                                <span class="complex-table__card-label">{{ getColumnLabel(contentColumn) }}</span>
+                                <span class="complex-table__card-label">
+                                    {{ getColumnLabel(contentColumn, cardRow) }}
+                                </span>
                                 <strong class="complex-table__card-value">
                                     <CardColumnValue :column="contentColumn" :row="cardRow" :index="cardIndex" />
                                 </strong>
@@ -87,7 +91,9 @@
                                 :key="getColumnKey(fullContentColumn)"
                                 class="complex-table__card-full-content-item"
                             >
-                                <span class="complex-table__card-label">{{ getColumnLabel(fullContentColumn) }}</span>
+                                <span class="complex-table__card-label">
+                                    {{ getColumnLabel(fullContentColumn, cardRow) }}
+                                </span>
                                 <div class="complex-table__card-full-content-value">
                                     <CardColumnValue :column="fullContentColumn" :row="cardRow" :index="cardIndex" />
                                 </div>
@@ -99,7 +105,7 @@
                                 :key="getColumnKey(descriptionColumn)"
                                 class="complex-table__card-description-item"
                             >
-                                <span>{{ getColumnLabel(descriptionColumn) }}</span>
+                                <span>{{ getColumnLabel(descriptionColumn, cardRow) }}</span>
                                 <strong>
                                     <CardColumnValue :column="descriptionColumn" :row="cardRow" :index="cardIndex" />
                                 </strong>
@@ -236,6 +242,7 @@ usePaginationCache({
 });
 const tableRef = ref();
 const complexTableRef = ref<HTMLElement>();
+const cardGridRef = ref<HTMLElement>();
 const tableHeight = ref<number | string>('');
 const menuRef = ref<HTMLElement | null>(null);
 const leftSelect = ref(false);
@@ -455,6 +462,7 @@ defineExpose({
     sort,
     clearSort,
     closeRightClick,
+    getCardGridElement: () => cardGridRef.value ?? null,
 });
 
 function calcHeight() {

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -25,7 +26,9 @@ import (
 )
 
 func (u *CronjobService) handleApp(cronjob model.Cronjob, startTime time.Time, taskItem *task.Task) error {
-	apps := loadAppsForJob(cronjob)
+	apps := slices.DeleteFunc(loadAppsForJob(cronjob), func(app model.AppInstall) bool {
+		return constant.IsClusterApp(app.App.Key)
+	})
 	if len(apps) == 0 {
 		addSkipTask("App", taskItem)
 		return nil
@@ -83,7 +86,10 @@ func (u *CronjobService) handleApp(cronjob model.Cronjob, startTime time.Time, t
 }
 
 func (u *CronjobService) handleWebsite(cronjob model.Cronjob, startTime time.Time, taskItem *task.Task) error {
-	webs := loadWebsForJob(cronjob)
+	webs, err := loadWebsForJob(cronjob)
+	if err != nil {
+		return err
+	}
 	if len(webs) == 0 {
 		addSkipTask("Website", taskItem)
 		return nil
@@ -249,19 +255,19 @@ func (u *CronjobService) handleDirectory(cronjob model.Cronjob, startTime time.T
 		if cronjob.IsDir || len(strings.Split(cronjob.SourceDir, ",")) == 1 {
 			fileName = loadFileName(cronjob.SourceDir)
 		}
-		fileName = simplifiedFileName(fileName)
+		fileName = backupArchiveName(simplifiedFileName(fileName), cronjob.CompressType)
 		backupDir := path.Join(global.Dir.LocalBackupDir, fmt.Sprintf("tmp/%s/%s", cronjob.Type, cronjob.Name))
 
 		fileOp := files.NewFileOp()
 		if cronjob.IsDir {
 			taskItem.Logf("Dir: %s, Excludes: %s", cronjob.SourceDir, cronjob.ExclusionRules)
-			if err := fileOp.TarGzCompressPro(true, cronjob.SourceDir, path.Join(backupDir, fileName), cronjob.Secret, cronjob.ExclusionRules); err != nil {
+			if err := fileOp.BackupCompress(cronjob.SourceDir, path.Join(backupDir, fileName), cronjob.Secret, cronjob.ExclusionRules); err != nil {
 				return err
 			}
 		} else {
 			taskItem.Logf("Files: %s", cronjob.SourceDir)
 			fileLists := strings.Split(cronjob.SourceDir, ",")
-			if err := fileOp.TarGzFilesWithCompressPro(fileLists, path.Join(backupDir, fileName), cronjob.Secret); err != nil {
+			if err := fileOp.BackupCompressFiles(fileLists, path.Join(backupDir, fileName), cronjob.Secret); err != nil {
 				return err
 			}
 		}
@@ -296,7 +302,7 @@ func (u *CronjobService) handleSystemLog(cronjob model.Cronjob, startTime time.T
 	}
 	taskItem.AddSubTaskWithOps(task.GetTaskName(i18n.GetMsgByKey("SystemLog"), task.TaskBackup, task.TaskScopeCronjob), func(task *task.Task) error {
 		nameItem := startTime.Format(constant.DateTimeSlimLayout) + common.RandStrAndNum(5)
-		fileName := fmt.Sprintf("system_log_%s.tar.gz", nameItem)
+		fileName := backupArchiveName("system_log_"+nameItem, cronjob.CompressType)
 		backupDir := path.Join(global.Dir.LocalBackupDir, "tmp/log", nameItem)
 		if err := handleBackupLogs(taskItem, backupDir, fileName, cronjob.Secret); err != nil {
 			return err
@@ -491,22 +497,6 @@ func loadDbsForJob(cronjob model.Cronjob) []DatabaseHelper {
 	return dbs
 }
 
-func loadWebsForJob(cronjob model.Cronjob) []model.Website {
-	var list []model.Website
-	if cronjob.Website == "all" {
-		list, _ = websiteRepo.List()
-		return list
-	}
-	websites := strings.Split(cronjob.Website, ",")
-	var idItems []uint
-	for i := 0; i < len(websites); i++ {
-		itemID, _ := strconv.Atoi(websites[i])
-		idItems = append(idItems, uint(itemID))
-	}
-	list, _ = websiteRepo.GetBy(repo.WithByIDs(idItems))
-	return list
-}
-
 func handleBackupLogs(taskItem *task.Task, targetDir, fileName string, secret string) error {
 	fileOp := files.NewFileOp()
 	websites, err := websiteRepo.List()
@@ -578,7 +568,7 @@ func handleBackupLogs(taskItem *task.Task, targetDir, fileName string, secret st
 	}
 	taskItem.Logf("%s SSH logs...", i18n.GetMsgByKey("TaskBackup"))
 
-	if err := fileOp.TarGzCompressPro(true, targetDir, path.Join(path.Dir(targetDir), fileName), secret, ""); err != nil {
+	if err := fileOp.BackupCompress(targetDir, path.Join(path.Dir(targetDir), fileName), secret, ""); err != nil {
 		return err
 	}
 	defer func() {

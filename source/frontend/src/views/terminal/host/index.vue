@@ -13,29 +13,58 @@
                 </el-button>
             </template>
             <template #rightToolBar>
-                <el-select v-model="group" @change="search()" clearable class="p-w-200">
+                <el-select v-model="group" @change="applyFilters" clearable class="p-w-200">
                     <template #prefix>{{ $t('commons.table.group') }}</template>
                     <el-option :label="$t('commons.table.all')" value=""></el-option>
-                    <el-option v-for="item in groupList" :key="item.id" :label="item.name" :value="item.id" />
+                    <el-option v-for="item in groupList" :key="item.id" :label="item.name" :value="String(item.id)" />
                 </el-select>
-                <TableSearch @search="search()" v-model:searchName="info" />
-                <TableRefresh @search="search()" />
+                <el-select
+                    v-model="userFilter"
+                    :aria-label="$t('commons.login.username')"
+                    :placeholder="$t('commons.table.all')"
+                    clearable
+                    filterable
+                    class="p-w-200"
+                    @change="applyFilters"
+                >
+                    <template #prefix>{{ $t('commons.login.username') }}</template>
+                    <el-option :label="$t('commons.table.all')" value="" />
+                    <el-option v-for="name in userList" :key="name" :label="name" :value="name" />
+                </el-select>
+                <TableSearch @search="applyFilters" v-model:searchName="info" />
+                <TableRefresh @search="refresh" />
+                <fu-table-column-select
+                    :columns="columns"
+                    trigger="hover"
+                    :title="$t('commons.table.selectColumn')"
+                    popper-class="popper-class"
+                    :only-icon="true"
+                />
             </template>
             <template #main>
                 <ComplexTable
+                    :columns="columns"
+                    localKey="terminalHostColumn"
                     :cache-pagination="false"
                     :pagination-config="paginationConfig"
                     v-model:selects="selects"
                     :data="data"
                     @search="search"
+                    @sort-change="changeSort"
                 >
                     <el-table-column type="selection" fix />
-                    <el-table-column :label="$t('terminal.ip')" prop="addr" fix />
-                    <el-table-column :label="$t('commons.login.username')" show-overflow-tooltip prop="user" />
-                    <el-table-column :label="$t('commons.table.port')" prop="port" />
+                    <el-table-column :label="$t('terminal.ip')" prop="addr" sortable="custom" fix />
+                    <el-table-column
+                        :label="$t('commons.login.username')"
+                        show-overflow-tooltip
+                        prop="user"
+                        sortable="custom"
+                    />
+                    <el-table-column :label="$t('commons.table.port')" prop="port" sortable="custom" />
                     <el-table-column
                         :label="$t('commons.table.group')"
                         prop="group"
+                        sortable="custom"
                         min-width="80"
                         show-overflow-tooltip
                     >
@@ -59,14 +88,27 @@
                         show-overflow-tooltip
                         prop="description"
                     />
+                    <el-table-column :label="$t('terminal.authMode')" prop="authMode" sortable="custom" min-width="100">
+                        <template #default="{ row }">
+                            {{
+                                $t(
+                                    row.authMode === 'passwordless'
+                                        ? 'terminal.passwordless'
+                                        : row.authMode === 'key'
+                                          ? 'terminal.keyMode'
+                                          : 'terminal.passwordMode',
+                                )
+                            }}
+                        </template>
+                    </el-table-column>
                     <fu-table-operations width="200px" :buttons="buttons" :label="$t('commons.table.operate')" fix />
                 </ComplexTable>
             </template>
         </LayoutContent>
 
-        <OpDialog ref="opRef" @search="search" />
-        <OperateDialog @search="search" ref="dialogRef" />
-        <GroupDialog @search="search" ref="dialogGroupRef" />
+        <OpDialog ref="opRef" @search="refresh" />
+        <OperateDialog @search="refresh" ref="dialogRef" />
+        <GroupDialog @search="refresh" ref="dialogGroupRef" />
     </div>
 </template>
 
@@ -74,13 +116,25 @@
 import { useSearchState } from '@/utils/search-reset';
 import GroupDialog from '@/components/agent-group/index.vue';
 import OperateDialog from '@/views/terminal/host/operate/index.vue';
-import { deleteHost, editHostGroup, searchHosts } from '@/api/modules/terminal';
+import { deleteHost, editHostGroup, getHostUsers, searchHosts } from '@/api/modules/terminal';
 import { getAgentGroupList } from '@/api/modules/group';
 import { toRef, reactive, ref } from 'vue';
 import i18n from '@/lang';
 import { Host } from '@/api/interface/host';
+import type { HostConnectTarget } from '@/components/terminal/connection-menu/types';
+import type { FuTableColumnConfig } from '@/components/table/shared';
 import { MsgSuccess } from '@/utils/message';
 
+const emit = defineEmits<{ connect: [target: HostConnectTarget] }>();
+
+const columns = ref<FuTableColumnConfig[]>([]);
+const tableSort = reactive({ orderBy: '', order: '' });
+const changeSort = ({ prop, order }: { prop: string; order: string | null }) => {
+    tableSort.orderBy = order ? prop : '';
+    tableSort.order = order || '';
+    paginationConfig.currentPage = 1;
+    search();
+};
 const loading = ref();
 const data = ref();
 const groupList = ref();
@@ -91,17 +145,21 @@ const paginationConfig = reactive({
     total: 0,
 });
 const info = ref();
+const userFilter = ref('');
+const group = ref('');
+const userList = ref<string[]>([]);
 useSearchState('terminal/host/index', {
     search: info,
+    userFilter,
+    group,
     page: toRef(paginationConfig, 'currentPage'),
     pageSize: toRef(paginationConfig, 'pageSize'),
 });
-const group = ref<string>('');
 
 const opRef = ref();
 
 const acceptParams = () => {
-    search();
+    refresh();
 };
 
 const dialogRef = ref();
@@ -149,9 +207,17 @@ const onBatchDelete = async (row: Host.Host | null) => {
     });
 };
 
-const loadGroups = async () => {
-    const res = await getAgentGroupList('host');
-    groupList.value = res.data;
+const refresh = () => {
+    // Options only change after edits or an explicit refresh, not pagination or sorting.
+    void Promise.allSettled([
+        getAgentGroupList('host').then((res) => {
+            groupList.value = res.data;
+        }),
+        getHostUsers().then((res) => {
+            userList.value = res.data || [];
+        }),
+    ]);
+    return search();
 };
 
 const updateGroup = async (row: any) => {
@@ -161,6 +227,13 @@ const updateGroup = async (row: any) => {
 };
 
 const buttons = [
+    {
+        label: i18n.global.t('commons.button.conn'),
+        click: (row: Host.Host) => {
+            const address = `${row.user}@${row.addr}:${row.port}`;
+            emit('connect', { id: row.id, title: row.name ? `${row.name} - ${address}` : address });
+        },
+    },
     {
         label: i18n.global.t('commons.button.edit'),
         click: (row: any) => {
@@ -175,24 +248,34 @@ const buttons = [
     },
 ];
 
+const applyFilters = () => {
+    paginationConfig.currentPage = 1;
+    search();
+};
+
+let searchVersion = 0;
 const search = async () => {
-    let params = {
+    const version = ++searchVersion;
+    const params = {
         page: paginationConfig.currentPage,
         pageSize: paginationConfig.pageSize,
         groupID: Number(group.value),
         info: info.value,
+        userFilter: userFilter.value,
+        orderBy: tableSort.orderBy,
+        order: tableSort.order,
     };
-    loadGroups();
     loading.value = true;
-    await searchHosts(params)
-        .then((res) => {
-            loading.value = false;
-            data.value = res.data.items || [];
-            paginationConfig.total = res.data.total;
-        })
-        .catch(() => {
-            loading.value = false;
-        });
+    try {
+        const res = await searchHosts(params);
+        if (version !== searchVersion) return;
+        data.value = res.data.items || [];
+        paginationConfig.total = res.data.total;
+    } catch {
+        // The HTTP client reports request errors; preserve the last successful result.
+    } finally {
+        if (version === searchVersion) loading.value = false;
+    }
 };
 
 defineExpose({

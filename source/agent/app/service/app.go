@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -59,8 +60,12 @@ type IAppService interface {
 }
 
 type AppInstallHooks struct {
+	RestorePending bool
 	AfterCreate    func(appInstall *model.AppInstall) error
 	AfterCopyData  func(appInstall *model.AppInstall) error
+	BeforeStart    func(*model.AppInstall, *task.Task) error
+	AfterStart     func(*model.AppInstall, *task.Task) error
+	AfterFinish    func()
 	PrepareSiteDir func(model.App, model.AppDetail, request.AppInstallCreate, *task.Task) error
 }
 
@@ -69,8 +74,7 @@ func NewIAppService() IAppService {
 }
 
 func (a AppService) PageApp(ctx *gin.Context, req request.AppSearch) (*response.AppRes, error) {
-	var opts []repo.DBOption
-	opts = append(opts, appRepo.OrderByRecommend())
+	opts := []repo.DBOption{repo.WithAvailableAppStatus(), appRepo.OrderByRecommend(), appRepo.WithKeyNotIn(constant.ClusterAppKeys())}
 	if req.Name != "" {
 		opts = append(opts, appRepo.WithByLikeName(strings.TrimSpace(req.Name)))
 	}
@@ -206,8 +210,9 @@ func (a AppService) GetApp(ctx *gin.Context, key string) (*response.AppDTO, erro
 		return nil, err
 	}
 	appDTO.App = app
+	appDTO.ClusterOnly = constant.IsClusterApp(app.Key)
 	appDTO.App.Description = app.GetDescription(ctx)
-	details, err := appDetailRepo.GetBy(appDetailRepo.WithAppId(app.ID))
+	details, err := appDetailRepo.GetBy(appDetailRepo.WithAppId(app.ID), repo.WithAvailableAppStatus())
 	if err != nil {
 		return nil, err
 	}
@@ -220,6 +225,22 @@ func (a AppService) GetApp(ctx *gin.Context, key string) (*response.AppDTO, erro
 	return &appDTO, nil
 }
 
+// GetAvailableAppDetail selects a target for a new install or upgrade.
+func GetAvailableAppDetail(opts ...repo.DBOption) (model.AppDetail, error) {
+	detail, err := appDetailRepo.GetFirst(append(opts, repo.WithAvailableAppStatus())...)
+	if err == nil && detail.ID == 0 {
+		return detail, buserr.New("ErrAppVersionUnavailable")
+	}
+	return detail, err
+}
+
+func AppVersionUnavailableError(err error) error {
+	if errors.Is(err, repo.ErrAppVersionUnavailable) {
+		return buserr.New("ErrAppVersionUnavailable")
+	}
+	return err
+}
+
 func (a AppService) GetAppDetailByKey(appKey, version string) (response.AppDetailSimpleDTO, error) {
 	var appDetailDTO response.AppDetailSimpleDTO
 	app, err := appRepo.GetFirst(appRepo.WithKey(appKey))
@@ -229,7 +250,7 @@ func (a AppService) GetAppDetailByKey(appKey, version string) (response.AppDetai
 	if err = checkVllmVersionAccess(app.Key, version); err != nil {
 		return appDetailDTO, err
 	}
-	appDetail, err := appDetailRepo.GetFirst(appDetailRepo.WithAppId(app.ID), appDetailRepo.WithVersion(version))
+	appDetail, err := GetAvailableAppDetail(appDetailRepo.WithAppId(app.ID), appDetailRepo.WithVersion(version))
 	if err != nil {
 		return appDetailDTO, err
 	}
@@ -255,7 +276,7 @@ func (a AppService) GetAppDetail(appID uint, version, appType string) (response.
 		return appDetailDTO, err
 	}
 	appDetailDTO.AppDetail = detail
-	appDetailDTO.Enable = true
+	appDetailDTO.Enable = detail.Status != constant.AppTakeDown
 
 	if appType == "runtime" {
 		fileOp := files.NewFileOp()
@@ -371,22 +392,26 @@ func (a AppService) Install(req request.AppInstallCreate, executeScript bool) (a
 	return a.InstallWithHooks(req, executeScript, nil)
 }
 
-func (a AppService) InstallWithHooks(req request.AppInstallCreate, executeScript bool, hooks *AppInstallHooks) (appInstall *model.AppInstall, err error) {
-	if err = docker.CreateDefaultDockerNetwork(); err != nil {
-		err = buserr.WithDetail("Err1PanelNetworkFailed", err.Error(), nil)
-		return
-	}
-	if list, _ := appInstallRepo.ListBy(context.Background(), repo.WithByLowerName(req.Name)); len(list) > 0 {
-		err = buserr.New("ErrAppNameExist")
-		return
-	}
+func (a AppService) InstallWithHooks(req request.AppInstallCreate, executeScript bool, hooks *AppInstallHooks) (*model.AppInstall, error) {
+	return a.installWithHooks(req, executeScript, hooks, false)
+}
+
+func (a AppService) InstallCluster(req request.AppInstallCreate, executeScript bool) (*model.AppInstall, error) {
+	return a.installWithHooks(req, executeScript, nil, true)
+}
+
+func (a AppService) InstallClusterWithHooks(req request.AppInstallCreate, hooks *AppInstallHooks) (*model.AppInstall, error) {
+	return a.installWithHooks(req, true, hooks, true)
+}
+
+func (a AppService) installWithHooks(req request.AppInstallCreate, executeScript bool, hooks *AppInstallHooks, cluster bool) (appInstall *model.AppInstall, err error) {
 	var (
 		httpPort  int
 		httpsPort int
 		appDetail model.AppDetail
 		app       model.App
 	)
-	appDetail, err = appDetailRepo.GetFirst(repo.WithByID(req.AppDetailId))
+	appDetail, err = GetAvailableAppDetail(repo.WithByID(req.AppDetailId))
 	if err != nil {
 		return
 	}
@@ -394,13 +419,28 @@ func (a AppService) InstallWithHooks(req request.AppInstallCreate, executeScript
 	if err != nil {
 		return
 	}
+	if err = validateClusterAppInstall(app.Key, appDetail.Version, cluster); err != nil {
+		return
+	}
+	if err = docker.CreateDefaultDockerNetwork(); err != nil {
+		err = buserr.WithDetail("Err1PanelNetworkFailed", err.Error(), nil)
+		return
+	}
+	if list, _ := appInstallRepo.ListBy(context.Background(), repo.WithByLowerName(req.Name)); len(list) > 0 {
+		if cluster {
+			return nil, buserr.New("ErrClusterInstallNameInUse")
+		}
+		return nil, buserr.New("ErrAppNameExist")
+	}
 	if err = checkVllmVersionAccess(app.Key, appDetail.Version); err != nil {
 		return
 	}
 	if DatabaseKeys[app.Key] > 0 {
 		if existDatabases, _ := databaseRepo.GetList(repo.WithByName(req.Name)); len(existDatabases) > 0 {
-			err = buserr.New("ErrRemoteExist")
-			return
+			if cluster {
+				return nil, buserr.New("ErrClusterInstallNameInUse")
+			}
+			return nil, buserr.New("ErrRemoteExist")
 		}
 	}
 	if hostName, ok := req.Params["PANEL_DB_HOST"]; ok {
@@ -412,12 +452,15 @@ func (a AppService) InstallWithHooks(req request.AppInstallCreate, executeScript
 			}
 		}
 	}
+	if err = resolveRedisParams(req.Params, appDetail.Params, false); err != nil {
+		return nil, err
+	}
 	for key := range req.Params {
 		if !strings.Contains(key, "PANEL_APP_PORT") {
 			continue
 		}
 		var port int
-		port, err = checkPort(key, req.Params)
+		port, err = checkPort(key, req.Params, cluster)
 		if err != nil {
 			return
 		}
@@ -444,25 +487,20 @@ func (a AppService) InstallWithHooks(req request.AppInstallCreate, executeScript
 		App:         app,
 	}
 	composeMap := make(map[string]interface{})
-	if req.EditCompose {
-		if err = yaml.Unmarshal([]byte(req.DockerCompose), &composeMap); err != nil {
-			return
-		}
-	} else {
+	composeContent := req.DockerCompose
+	if !req.EditCompose {
 		if err = ensureAppDetailCompose(app, &appDetail); err != nil {
 			return
 		}
-		if err = yaml.Unmarshal([]byte(appDetail.DockerCompose), &composeMap); err != nil {
-			return
-		}
+		composeContent = appDetail.DockerCompose
 	}
-
-	value, ok := composeMap["services"]
-	if !ok || value == nil {
-		err = buserr.New("ErrFileParse")
+	if err = yaml.Unmarshal([]byte(composeContent), &composeMap); err != nil {
 		return
 	}
-	servicesMap := value.(map[string]interface{})
+	servicesMap, ok := composeMap["services"].(map[string]interface{})
+	if !ok || len(servicesMap) == 0 {
+		return nil, buserr.New("ErrFileParse")
+	}
 	containerName := constant.ContainerPrefix + app.Key + "-" + common.RandStr(4)
 	if req.Advanced && req.ContainerName != "" {
 		containerName = req.ContainerName
@@ -500,15 +538,7 @@ func (a AppService) InstallWithHooks(req request.AppInstallCreate, executeScript
 		}
 	}
 
-	index := 0
-	serviceName := ""
-	for k := range servicesMap {
-		serviceName = k
-		if index > 0 {
-			continue
-		}
-		index++
-	}
+	serviceName := selectPrimaryComposeService(servicesMap, composeContent, app.Key)
 	newServiceName := strings.ToLower(appInstall.Name)
 	if app.Limit == 0 && newServiceName != serviceName && len(servicesMap) == 1 && !req.KeepServiceName {
 		servicesMap[newServiceName] = servicesMap[serviceName]
@@ -581,12 +611,14 @@ func (a AppService) InstallWithHooks(req request.AppInstallCreate, executeScript
 		return
 	}
 	appInstall.Env = string(paramByte)
+	appInstall.RestorePending = hooks != nil && hooks.RestorePending
 
 	var maxSort int
 	global.DB.Model(&model.AppInstall{}).Where("favorite = ?", false).Select("COALESCE(MAX(sort_order),0)").Scan(&maxSort)
 	appInstall.SortOrder = maxSort + 1
 
 	if err = appInstallRepo.Create(context.Background(), appInstall); err != nil {
+		err = AppVersionUnavailableError(err)
 		return
 	}
 
@@ -599,16 +631,16 @@ func (a AppService) InstallWithHooks(req request.AppInstallCreate, executeScript
 		if _, err = SyncLocalModelAccount(*appInstall, 0, modelAccountBaseURL, nil, false, true, nil); err != nil {
 			appInstall.Status = constant.StatusInstallErr
 			appInstall.Message = err.Error()
-			_ = appInstallRepo.Save(context.Background(), appInstall)
+			_ = appInstallRepo.UpdateStatus(appInstall, false)
 			return
 		}
 	}
 
-	installTask, err := task.NewTaskWithOps(appInstall.Name, task.TaskInstall, task.TaskScopeApp, req.TaskID, appInstall.ID)
+	installTask, err := newAppInstanceTask(*appInstall, task.TaskInstall, req.TaskID)
 	if err != nil {
 		appInstall.Status = constant.StatusInstallErr
 		appInstall.Message = err.Error()
-		if saveErr := appInstallRepo.Save(context.Background(), appInstall); saveErr != nil {
+		if saveErr := appInstallRepo.UpdateStatus(appInstall, false); saveErr != nil {
 			err = fmt.Errorf("%w; save failed install status: %v", err, saveErr)
 		}
 		return
@@ -640,8 +672,23 @@ func (a AppService) InstallWithHooks(req request.AppInstallCreate, executeScript
 				return err
 			}
 		}
-		if err = upApp(t, appInstall, req.PullImage, req.UseLifecycleScripts); err != nil {
+		var beforeStart func(*model.AppInstall, *task.Task) error
+		if hooks != nil {
+			beforeStart = hooks.BeforeStart
+		}
+		if err = upApp(t, appInstall, req.PullImage, req.UseLifecycleScripts, cluster && hooks == nil, beforeStart); err != nil {
 			return err
+		}
+		if initializeReplication := appEditionHooks.InitializeMySQLReplication; initializeReplication != nil &&
+			cluster && app.Key == constant.AppMysqlCluster && strings.HasSuffix(appInstall.Version, "-slave") {
+			if err := initializeReplication(t.TaskCtx, *appInstall); err != nil {
+				global.LOG.Warnf("configure replication reconnects for %s: %v", appInstall.Name, err)
+			}
+		}
+		if hooks != nil && hooks.AfterStart != nil {
+			if err := hooks.AfterStart(appInstall, t); err != nil {
+				return err
+			}
 		}
 		updateToolApp(appInstall)
 		return nil
@@ -650,23 +697,26 @@ func (a AppService) InstallWithHooks(req request.AppInstallCreate, executeScript
 	handleAppStatus := func(t *task.Task) {
 		appInstall.Status = constant.StatusUpErr
 		appInstall.Message = installTask.Task.ErrorMsg
-		_ = appInstallRepo.Save(context.Background(), appInstall)
+		_ = appInstallRepo.UpdateStatus(appInstall, false)
 	}
 
 	installTimeout := time.Hour
 	if app.Key == "ollama" || app.Key == "vllm" {
 		installTimeout = 0
 	}
-	installTask.AddSubTaskWithOps(task.GetTaskName(appInstall.Name, task.TaskInstall, task.TaskScopeApp), installApp, handleAppStatus, 0, installTimeout)
+	installTask.AddSubTaskWithOps(installTask.Name, installApp, handleAppStatus, 0, installTimeout)
 
 	go func() {
+		if hooks != nil && hooks.AfterFinish != nil {
+			defer hooks.AfterFinish()
+		}
 		if taskErr := installTask.Execute(); taskErr != nil {
 			appInstall.Status = constant.StatusInstallErr
 			appInstall.Message = taskErr.Error()
 			if strings.Contains(taskErr.Error(), "Timeout") && strings.Contains(taskErr.Error(), "Pulling") {
 				appInstall.Message = buserr.New("PullImageTimeout").Error() + appInstall.Message
 			}
-			_ = appInstallRepo.Save(context.Background(), appInstall)
+			_ = appInstallRepo.UpdateStatus(appInstall, false)
 		}
 	}()
 
@@ -916,7 +966,7 @@ func (a AppService) GetAppUpdate() (*response.AppUpdateRes, error) {
 	}
 
 	versionUrl := fmt.Sprintf("%s/%s/1panel.json.version.txt", global.AppRepoURL(), global.CONF.Base.Mode)
-	_, versionRes, err := req_helper.HandleRequest(versionUrl, http.MethodGet, constant.TimeOut20s)
+	_, versionRes, err := req_helper.HandleRequest(versionUrl, http.MethodGet, constant.TimeOut20s, req_helper.WithAppStoreUserAgent)
 	if err != nil {
 		return nil, err
 	}
@@ -960,7 +1010,7 @@ func getAppFromRepo(downloadPath string) error {
 	global.LOG.Infof("[AppStore] download file from %s", downloadUrl)
 	fileOp := files.NewFileOp()
 	packagePath := filepath.Join(global.Dir.ResourceDir, filepath.Base(downloadUrl))
-	if err := files.DownloadFileWithProxy(downloadUrl, packagePath); err != nil {
+	if err := files.DownloadFileWithProxy(downloadUrl, packagePath, req_helper.WithAppStoreUserAgent); err != nil {
 		return err
 	}
 

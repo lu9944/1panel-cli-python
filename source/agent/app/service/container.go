@@ -35,6 +35,7 @@ import (
 	"github.com/1Panel-dev/1Panel/agent/utils/cmd"
 	"github.com/1Panel-dev/1Panel/agent/utils/common"
 	"github.com/1Panel-dev/1Panel/agent/utils/docker"
+	"github.com/1Panel-dev/1Panel/agent/utils/dockerhub"
 	"github.com/docker/docker/api/types"
 	"github.com/docker/docker/api/types/build"
 	"github.com/docker/docker/api/types/container"
@@ -67,7 +68,7 @@ type IContainerService interface {
 	PageVolume(req dto.SearchWithPage) (int64, interface{}, error)
 	ListVolume() ([]dto.Options, error)
 
-	PageCompose(req dto.SearchWithPage) (int64, interface{}, error)
+	PageCompose(req dto.PageCompose) (int64, interface{}, error)
 	LoadComposeEnv(name string) (string, error)
 	CreateCompose(req dto.ComposeCreate) error
 	ComposeOperation(req dto.ComposeOperation) error
@@ -155,11 +156,23 @@ func (u *ContainerService) Page(ctx context.Context, req dto.PageContainer) (int
 			byID[check.ContainerID] = check
 		}
 		for i := range backData {
-			check, ok := byID[backData[i].ContainerID]
-			if ok && sameContainerImage(check.ImageID, backData[i].ImageId) && check.ImageName == backData[i].ImageName {
-				backData[i].LatestVersion = check.LatestVersion
-				backData[i].TargetImage = check.TargetImage
-				backData[i].HasUpdate = check.HasUpdate
+			row := &backData[i]
+			check, ok := byID[row.ContainerID]
+			if !ok || !sameContainerImage(check.ImageID, row.ImageId) {
+				continue
+			}
+			if check.ImageName != row.ImageName {
+				repository, tag, supported := dockerhub.Reference(check.ImageName)
+				if !supported || !sameContainerImage(row.ImageName, row.ImageId) {
+					continue
+				}
+				row.SourceImage = "docker.io/" + repository + ":" + tag
+			}
+			row.CheckStatus = check.CheckStatus
+			if check.CheckStatus != "failed" {
+				row.LatestVersion = check.LatestVersion
+				row.TargetImage = check.TargetImage
+				row.HasUpdate = check.HasUpdate
 			}
 		}
 	}
@@ -338,30 +351,7 @@ func (u *ContainerService) ContainerListStats(ctx context.Context, ids []string)
 	if err != nil {
 		return nil, err
 	}
-	datas := make([]dto.ContainerListStats, len(list))
-	jobs := make(chan int)
-	var wg sync.WaitGroup
-	for worker := 0; worker < min(8, len(list)); worker++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for index := range jobs {
-				datas[index].ContainerID = list[index].ID
-				if ctx.Err() == nil && list[index].State == "running" {
-					datas[index] = loadCpuAndMem(ctx, client, list[index].ID)
-				}
-				if len(list[index].Names) > 0 {
-					datas[index].ContainerName = strings.TrimPrefix(list[index].Names[0], "/")
-				}
-			}
-		}()
-	}
-	for index := range list {
-		jobs <- index
-	}
-	close(jobs)
-	wg.Wait()
-	return datas, nil
+	return collectContainerListStats(ctx, client, list), nil
 }
 
 func (u *ContainerService) Inspect(req dto.InspectReq) (string, error) {
@@ -857,6 +847,9 @@ func (u *ContainerService) ContainerLogClean(req dto.OperationWithName) error {
 }
 
 func (u *ContainerService) StreamLogs(ctx *gin.Context, params dto.StreamLog) {
+	// Establish the stream even when the container has no output yet.
+	_, _ = io.WriteString(ctx.Writer, ": connected\n\n")
+	ctx.Writer.Flush()
 	messageChan := make(chan string, 1024)
 	errorChan := make(chan error, 1)
 	logCtx, cancel := context.WithCancel(ctx.Request.Context())
@@ -880,7 +873,13 @@ func writeContainerLogMessage(w io.Writer, done <-chan struct{}, messages <-chan
 		// The collector closes both channels when it finishes. Drain all buffered
 		// logs before handling its result, or a ready error channel can drop the tail.
 		if err := <-errors; err != nil {
+			if err == errLogContainerMissing {
+				_, _ = fmt.Fprint(w, "event: container-missing\ndata: {}\n\n")
+				return false
+			}
 			_, _ = fmt.Fprintf(w, "event: error\ndata: %v\n\n", err)
+		} else {
+			_, _ = io.WriteString(w, "event: complete\ndata: {}\n\n")
 		}
 		return false
 	}
@@ -889,6 +888,10 @@ func writeContainerLogMessage(w io.Writer, done <-chan struct{}, messages <-chan
 func collectLogs(done <-chan struct{}, params dto.StreamLog, messageChan chan<- string, errorChan chan<- error) {
 	defer close(messageChan)
 	defer close(errorChan)
+	if err := checkLogContainers(params); err != nil {
+		errorChan <- err
+		return
+	}
 	var cmdArgs []string
 	cmdArgs = append(cmdArgs, "logs")
 	if params.Follow {
@@ -982,7 +985,9 @@ func collectLogs(done <-chan struct{}, params dto.StreamLog, messageChan chan<- 
 			return
 		}
 	}
-	_ = dockerCmd.Wait()
+	if err := dockerCmd.Wait(); err != nil {
+		errorChan <- err
+	}
 }
 
 func (u *ContainerService) DownloadContainerLogs(containerType, container, since, tail string, timestamp bool, c *gin.Context) error {
@@ -1054,12 +1059,12 @@ func (u *ContainerService) DownloadContainerLogs(containerType, container, since
 			global.LOG.Errorf("os.Remove() failed: %v", err)
 		}
 	}()
-	copyErr := copyContainerLogOutput(tempFile, stdout)
-	waitErr := dockerCmd.Wait()
-	if copyErr != nil {
+	if copyErr := copyContainerLogOutput(tempFile, stdout); copyErr != nil {
+		killContainerLogProcess(dockerCmd)
+		_ = dockerCmd.Wait()
 		return copyErr
 	}
-	if waitErr != nil {
+	if waitErr := dockerCmd.Wait(); waitErr != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
@@ -1068,7 +1073,10 @@ func (u *ContainerService) DownloadContainerLogs(containerType, container, since
 	if _, err := tempFile.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
-	info, _ := tempFile.Stat()
+	info, err := tempFile.Stat()
+	if err != nil {
+		return err
+	}
 
 	c.Header("Content-Length", strconv.FormatInt(info.Size(), 10))
 	c.Header("Content-Disposition", "attachment; filename*=utf-8''"+url.PathEscape(info.Name()))
@@ -1771,38 +1779,85 @@ func selectImageRepo(imageName string, repos []model.ImageRepo) *model.ImageRepo
 	return selected
 }
 
-func loadCpuAndMem(ctx context.Context, client *client.Client, containerItem string) dto.ContainerListStats {
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
-	data := dto.ContainerListStats{
-		ContainerID: containerItem,
-	}
-	res, err := client.ContainerStats(ctx, containerItem, false)
-	if err != nil {
-		return data
-	}
-
-	defer res.Body.Close()
-	body, err := io.ReadAll(res.Body)
-	if err != nil {
-		return data
-	}
-	var stats *container.StatsResponse
-	if err := json.Unmarshal(body, &stats); err != nil {
-		return data
+func collectContainerListStats(ctx context.Context, cli *client.Client, list []container.Summary) []dto.ContainerListStats {
+	data := make([]dto.ContainerListStats, len(list))
+	running := make([]int, 0, len(list))
+	for i, item := range list {
+		data[i].ContainerID = item.ID
+		if len(item.Names) > 0 {
+			data[i].ContainerName = strings.TrimPrefix(item.Names[0], "/")
+		}
+		if item.State == "running" {
+			running = append(running, i)
+		}
 	}
 
-	data.CPUTotalUsage = stats.CPUStats.CPUUsage.TotalUsage - stats.PreCPUStats.CPUUsage.TotalUsage
-	data.SystemUsage = stats.CPUStats.SystemUsage - stats.PreCPUStats.SystemUsage
-	data.CPUPercent = calculateCPUPercentUnix(stats)
-	data.PercpuUsage = len(stats.CPUStats.CPUUsage.PercpuUsage)
+	previous := make([]*container.CPUStats, len(list))
+	sample := func(indices []int) {
+		jobs := make(chan int)
+		var wg sync.WaitGroup
+		for range min(8, len(indices)) {
+			wg.Go(func() {
+				for i := range jobs {
+					stats := readContainerStats(ctx, cli, list[i].ID)
+					if stats == nil {
+						continue
+					}
+					row := &data[i]
+					row.MemoryCache = stats.MemoryStats.Stats["cache"]
+					row.MemoryUsage = calculateMemUsageUnixNoCache(stats.MemoryStats)
+					row.MemoryLimit = stats.MemoryStats.Limit
+					row.MemoryPercent = calculateMemPercentUnix(stats.MemoryStats)
+					row.PercpuUsage = len(stats.CPUStats.CPUUsage.PercpuUsage)
+					if previous[i] == nil {
+						cpu := stats.CPUStats
+						previous[i] = &cpu
+						continue
+					}
+					stats.PreCPUStats = *previous[i]
+					if stats.CPUStats.SystemUsage > stats.PreCPUStats.SystemUsage && stats.CPUStats.CPUUsage.TotalUsage >= stats.PreCPUStats.CPUUsage.TotalUsage {
+						row.CPUTotalUsage = stats.CPUStats.CPUUsage.TotalUsage - stats.PreCPUStats.CPUUsage.TotalUsage
+						row.SystemUsage = stats.CPUStats.SystemUsage - stats.PreCPUStats.SystemUsage
+						row.CPUPercent = calculateCPUPercentUnix(stats)
+					}
+				}
+			})
+		}
+		for _, i := range indices {
+			if ctx.Err() != nil {
+				break
+			}
+			jobs <- i
+		}
+		close(jobs)
+		wg.Wait()
+	}
 
-	data.MemoryCache = stats.MemoryStats.Stats["cache"]
-	data.MemoryUsage = calculateMemUsageUnixNoCache(stats.MemoryStats)
-	data.MemoryLimit = stats.MemoryStats.Limit
-
-	data.MemoryPercent = calculateMemPercentUnix(stats.MemoryStats)
+	sample(running)
+	running = slices.DeleteFunc(running, func(i int) bool { return previous[i] == nil })
+	if len(running) > 0 {
+		select {
+		case <-ctx.Done():
+		case <-time.After(500 * time.Millisecond):
+			sample(running)
+		}
+	}
 	return data
+}
+
+func readContainerStats(ctx context.Context, cli *client.Client, id string) *container.StatsResponse {
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	res, err := cli.ContainerStatsOneShot(ctx, id)
+	if err != nil {
+		return nil
+	}
+	defer res.Body.Close()
+	var stats container.StatsResponse
+	if err := json.NewDecoder(res.Body).Decode(&stats); err != nil {
+		return nil
+	}
+	return &stats
 }
 
 func checkPortStats(ports []dto.PortHelper, checkInUse bool) (nat.PortMap, error) {

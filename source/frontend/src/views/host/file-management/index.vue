@@ -2,7 +2,6 @@
     <div
         class="file-management-page h-full"
         :class="{ 'is-drag-over': isDragOver }"
-        ref="fileTableRef"
         @dragover="handleDragover"
         @drop="handleDrop"
         @dragleave="handleDragleave"
@@ -208,8 +207,8 @@
                         <div class="file-search-input-shell w-full min-w-0">
                             <el-input
                                 v-model="req.search"
-                                @clear="search()"
-                                @keydown.enter="search()"
+                                @clear="searchFromStart"
+                                @keydown.enter="searchFromStart"
                                 :placeholder="$t('file.search')"
                             >
                                 <template #prepend>
@@ -218,7 +217,7 @@
                                     </el-checkbox>
                                 </template>
                                 <template #append>
-                                    <el-button icon="Search" @click="search" round />
+                                    <el-button icon="Search" @click="searchFromStart" round />
                                 </template>
                             </el-input>
                         </div>
@@ -668,7 +667,7 @@
                                 </template>
                             </el-table-column>
                             <fu-table-operations
-                                :max-height="dropdownMaxHeight"
+                                max-height="100vh"
                                 :ellipsis="isMobile ? 0 : 2"
                                 :buttons="tableMoreButtons"
                                 :label="$t('commons.table.operate')"
@@ -745,7 +744,18 @@
 
 <script setup lang="ts">
 import { useSearchState } from '@/utils/search-reset';
-import { toRef, computed, nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue';
+import {
+    toRef,
+    computed,
+    nextTick,
+    onActivated,
+    onBeforeUnmount,
+    onDeactivated,
+    onMounted,
+    reactive,
+    ref,
+    watch,
+} from 'vue';
 import {
     addFavorite,
     batchGetFileRemarks,
@@ -774,8 +784,10 @@ import { useRouter } from 'vue-router';
 import { MsgSuccess, MsgWarning } from '@/utils/message';
 import { useMultipleSearchable } from './hooks/searchable';
 import { mergeDirSizeCache, sortFilesByDisplaySize, updateDirSizeCache } from './size-cache';
+import { createFileListRequest } from './list-request';
 import { ResultData } from '@/api/interface';
 import { useGlobalStore } from '@/composables/useGlobalStore';
+import { resolveMaybeFn, type FuTableOperationButton } from '@/components/table/shared';
 import { Download as ElDownload, Upload as ElUpload, View, Hide } from '@element-plus/icons-vue';
 
 import i18n from '@/lang';
@@ -815,7 +827,7 @@ import { routerToNameWithQuery } from '@/utils/router';
 import { loadBaseDir } from '@/api/modules/setting';
 import FileList from '@/components/file-list/index.vue';
 
-const { currentNode, isAdminOrNodeAdmin, isMobile, lastFilePath, openMenuTabs } = useGlobalStore();
+const { currentNode, isAdminOrNodeAdmin, isMobile, lastFilePath } = useGlobalStore();
 
 interface FilePaths {
     url: string;
@@ -827,8 +839,6 @@ const router = useRouter();
 const data = ref();
 const tableRefs = ref<Record<string, any>>({});
 const heightDiff = ref(365);
-const fileTableRef = ref<HTMLElement | null>(null);
-const dropdownMaxHeight = ref(450);
 const baseDir = ref();
 const remarkRequestId = ref(0);
 const remarkLoadTimer = ref<number | null>(null);
@@ -845,7 +855,7 @@ const setTableRef = (key: string, el: any) => {
 };
 const getCurrentTable = () => tableRefs.value[editableTabsKey.value];
 
-let selects = ref<any>([]);
+const selects = ref<File.File[]>([]);
 
 const initData = () => ({
     path: '/',
@@ -859,7 +869,9 @@ const initData = () => ({
     sortOrder: 'ascending',
 });
 let req = reactive(initData());
-let loading = ref(false);
+const listLoading = ref(false);
+const moveLoading = ref(false);
+const loading = computed(() => listLoading.value || moveLoading.value);
 const paths = ref<FilePaths[]>([]);
 const breadcrumbVisiblePaths = ref<FilePaths[]>([]);
 const breadcrumbHiddenPaths = ref<FilePaths[]>([]);
@@ -1013,11 +1025,11 @@ const getCurrentBtnWrapper = () => btnWrapperRefs.value[editableTabsKey.value];
 const toolButtons = ref([
     {
         label: 'commons.button.copy',
-        action: () => openMove('copy'),
+        action: () => openMove('copy', selects.value),
     },
     {
         label: 'file.move',
-        action: () => openMove('cut'),
+        action: () => openMove('cut', selects.value),
     },
     {
         label: 'file.compress',
@@ -1086,34 +1098,47 @@ const updateButtons = async () => {
     moreButtons.value = toolButtons.value.slice(visibleCount);
 };
 
+let filePageUnmounted = false;
+
+const fileListRequest = createFileListRequest(
+    (params: File.ReqFile, node, signal) => getFilesList(params, node, { signal }),
+    () => ({ node: currentNode.value, tab: editableTabsKey.value, path: req.path }),
+    (value) => {
+        listLoading.value = value;
+    },
+);
+
+watch([currentNode, editableTabsKey, () => req.path], () => fileListRequest.cancel(), { flush: 'sync' });
+
+const resetPagination = () => {
+    paginationConfig.currentPage = 1;
+    req.page = 1;
+    req.pageSize = paginationConfig.pageSize;
+};
+
 const search = async () => {
-    dirTotalSize.value = -1;
-    await getWgetProcess();
-    loading.value = true;
+    void getWgetProcess();
     if (req.search != '') {
         req.sortBy = 'name';
         req.sortOrder = 'ascending';
-        getCurrentTable().clearSort();
+        getCurrentTable()?.clearSort();
     }
     req.page = paginationConfig.currentPage;
     req.pageSize = paginationConfig.pageSize;
-    await getFilesList(req)
-        .then((res) => {
-            handleSearchResult(res);
-        })
-        .finally(() => {
-            loading.value = false;
-        });
+    const result = await searchFile();
+    if (result?.isCurrent()) {
+        handleSearchResult(result.response);
+    }
 };
 
-const searchFile = async () => {
-    loading.value = true;
+const searchFromStart = () => {
+    resetPagination();
+    return search();
+};
+
+const searchFile = () => {
     dirTotalSize.value = -1;
-    try {
-        return await getFilesList(req);
-    } finally {
-        loading.value = false;
-    }
+    return fileListRequest.load(req);
 };
 
 const resetDirSizeCache = () => {
@@ -1168,6 +1193,7 @@ const findExistingPath = async (filePath: string) => {
 
 const loadInitialExistingPath = async (url: string) => {
     const existingPath = await findExistingPath(url);
+    if (filePageUnmounted) return;
     if (existingPath === normalizeFilePath(url)) {
         return;
     }
@@ -1181,6 +1207,7 @@ const loadInitialExistingPath = async (url: string) => {
         sortOrder: oldSortOrder,
         showHidden,
     });
+    resetPagination();
     lastFilePath.value = req.path;
     getPaths(req.path);
     updateTab(req.path);
@@ -1192,8 +1219,10 @@ const loadInitialExistingPath = async (url: string) => {
 const viewHideFile = async () => {
     req.showHidden = !req.showHidden;
     localStorage.setItem('show-hidden', req.showHidden ? 'true' : 'false');
-    let searchResult = await searchFile();
-    handleSearchResult(searchResult);
+    resetPagination();
+    const result = await searchFile();
+    if (!result?.isCurrent()) return;
+    handleSearchResult(result.response);
 };
 
 const open = async (row: File.File) => {
@@ -1205,17 +1234,8 @@ const open = async (row: File.File) => {
             MsgWarning(i18n.global.t('file.clashOpenAlert'));
             return;
         }
-        const name = row.name;
-        if (req.path.endsWith('/')) {
-            req.path = req.path + name;
-        } else {
-            req.path = req.path + '/' + name;
-        }
-        paths.value.push({
-            url: req.path,
-            name: name,
-        });
-        await jump(req.path);
+        const targetPath = `${req.path}${req.path.endsWith('/') ? '' : '/'}${row.name}`;
+        await jump(targetPath);
     } else {
         openView(row);
     }
@@ -1289,7 +1309,6 @@ const observeResize = () => {
 
         if (isElChanged) resizeHandler();
         if (isEleChanged || isTitleChanged) btnResizeHandler();
-        updateHeight();
     });
 
     if (el) observe.observe(el);
@@ -1352,11 +1371,15 @@ const jump = async (url: string) => {
         sortOrder: oldSortOrder,
         showHidden,
     });
-    let searchResult = await searchFile();
+    resetPagination();
+    const result = await searchFile();
+    if (!result?.isCurrent()) return;
+    const searchResult = result.response;
     if (!searchResult.data.path) {
         req.path = oldUrl;
         lastFilePath.value = req.path;
         MsgWarning(i18n.global.t('commons.res.notFound'));
+        await search();
         return;
     }
     req.path = searchResult.data.path;
@@ -1383,8 +1406,10 @@ const backForwardJump = async (url: string) => {
         sortOrder: oldSortOrder,
         showHidden,
     });
-    let searchResult = await searchFile();
-    handleSearchResult(searchResult);
+    resetPagination();
+    const result = await searchFile();
+    if (!result?.isCurrent()) return;
+    handleSearchResult(result.response);
     getPaths(req.path);
     updateTab(req.path);
     await nextTick(function () {
@@ -1421,8 +1446,8 @@ const delFile = async (row: File.File | null) => {
     deleteRef.value.acceptParams([row], currentNode.value);
 };
 
-const batchDelFiles = () => {
-    deleteRef.value.acceptParams(selects.value, currentNode.value);
+const batchDelFiles = (items: File.File[] = selects.value) => {
+    deleteRef.value.acceptParams([...items], currentNode.value);
 };
 
 const formatFileSize = (size: number) => {
@@ -1864,23 +1889,23 @@ const getPath = (path: string, name: string) => {
     return path === '/' ? path + name : path + '/' + name;
 };
 
-const openMove = (type: string) => {
+const openMove = (type: string, items: File.File[]) => {
     fileMove.type = type;
     fileMove.name = '';
     fileMove.allNames = [];
     fileMove.isDir = false;
     const oldPaths = [];
-    for (const s of selects.value) {
+    for (const s of items) {
         oldPaths.push(s['path']);
     }
-    fileMove.count = selects.value.length;
+    fileMove.count = items.length;
     fileMove.oldPaths = oldPaths;
-    if (selects.value.length == 1) {
-        fileMove.name = selects.value[0].name;
-        fileMove.isDir = selects.value[0].isDir;
+    if (items.length == 1) {
+        fileMove.name = items[0].name;
+        fileMove.isDir = items[0].isDir;
     } else {
         const allNames = [];
-        for (const s of selects.value) {
+        for (const s of items) {
             allNames.push(s['name']);
         }
         fileMove.allNames = allNames;
@@ -1892,12 +1917,6 @@ const openMove = (type: string) => {
         MsgSuccess(i18n.global.t('file.copySuccess') + '! ' + i18n.global.t('file.pasteMsg'));
     }
     updateButtons();
-};
-
-const openMoveBtn = (type: string, item: File.File) => {
-    selects.value = [];
-    selects.value.push(item);
-    openMove(type);
 };
 
 const closeMove = () => {
@@ -1918,7 +1937,7 @@ const openPaste = () => {
 };
 
 function onLoading(isLoading: boolean) {
-    loading.value = isLoading;
+    moveLoading.value = isLoading;
 }
 
 const openDownload = (file: File.File) => {
@@ -1979,10 +1998,9 @@ const changeSort = ({ prop, order }) => {
     req.sortBy = prop;
     req.sortOrder = order;
     req.search = '';
-    req.page = 1;
-    req.pageSize = paginationConfig.pageSize;
+    resetPagination();
     req.containSub = false;
-    search();
+    return search();
 };
 
 const showFavorite = (row: File.File) => {
@@ -2071,7 +2089,13 @@ const openRemark = async (row: File.File) => {
     }
 };
 
-const beforeButtons = [
+type FileOperationButton = FuTableOperationButton<File.File> & {
+    batchClick?: (items: File.File[]) => void;
+    allowMultiple?: boolean;
+    hideOnRemarkBlackList?: boolean;
+};
+
+const beforeButtons: FileOperationButton[] = [
     {
         label: i18n.global.t('commons.button.open'),
         click: open,
@@ -2102,16 +2126,19 @@ const beforeButtons = [
         label: i18n.global.t('commons.button.copy'),
         permission: true,
         nodeAdmin: true,
-        click: (row: File.File) => openMoveBtn('copy', row),
+        click: (row: File.File) => openMove('copy', [row]),
+        batchClick: (items) => openMove('copy', items),
     },
     {
         label: i18n.global.t('file.move'),
         permission: true,
         nodeAdmin: true,
-        click: (row: File.File) => openMoveBtn('cut', row),
+        click: (row: File.File) => openMove('cut', [row]),
+        batchClick: (items) => openMove('cut', items),
     },
     {
         label: i18n.global.t('file.paste'),
+        allowMultiple: true,
         permission: true,
         nodeAdmin: true,
         click: openPaste,
@@ -2126,6 +2153,7 @@ const beforeButtons = [
         click: (row: File.File) => {
             openCompress([row]);
         },
+        batchClick: openCompress,
     },
     {
         label: i18n.global.t('file.deCompress'),
@@ -2141,6 +2169,7 @@ const beforeButtons = [
         click: (row: File.File) => {
             openBatchRole([row]);
         },
+        batchClick: openBatchRole,
     },
     {
         label: i18n.global.t('file.setRemark'),
@@ -2152,7 +2181,7 @@ const beforeButtons = [
         },
     },
 ];
-const afterButtons = [
+const afterButtons: FileOperationButton[] = [
     {
         label: i18n.global.t('commons.button.delete'),
         permission: true,
@@ -2161,6 +2190,7 @@ const afterButtons = [
             return row.name == '.1panel_clash';
         },
         click: delFile,
+        batchClick: batchDelFiles,
         divided: true,
     },
     {
@@ -2202,7 +2232,7 @@ const afterButtons = [
             removeShareByPath(row.path);
         },
         show: (row: File.File) => {
-            return !row?.isDir && !!row?.shareCode;
+            return !!row?.shareCode;
         },
     },
     {
@@ -2227,7 +2257,7 @@ const afterButtons = [
     },
 ];
 
-const rightBtnRename = [
+const rightBtnRename: FileOperationButton[] = [
     {
         label: i18n.global.t('file.rename'),
         permission: true,
@@ -2237,7 +2267,7 @@ const rightBtnRename = [
         },
     },
 ];
-const moreBtnRename = [
+const moreBtnRename: FileOperationButton[] = [
     {
         label: i18n.global.t('file.rename'),
         permission: true,
@@ -2248,14 +2278,42 @@ const moreBtnRename = [
     },
 ];
 
-const filterRemarkButtons = (buttons: any[]) => {
+const filterRemarkButtons = (buttons: FileOperationButton[]) => {
     if (!isInRemarkBlackList(req.path)) {
         return buttons;
     }
     return buttons.filter((btn) => !btn.hideOnRemarkBlackList);
 };
 
-const rightButtons = computed(() => filterRemarkButtons([...beforeButtons, ...rightBtnRename, ...afterButtons]));
+const getContextMenuFiles = (row: File.File | null): File.File[] => {
+    if (!row) return [];
+    return selects.value.some((item) => item.path === row.path) ? [...selects.value] : [row];
+};
+
+const rightButtons = computed(() =>
+    filterRemarkButtons([...beforeButtons, ...rightBtnRename, ...afterButtons]).map((button) => ({
+        ...button,
+        show: (row: File.File) => {
+            const items = getContextMenuFiles(row);
+            return (
+                items.length > 0 &&
+                (items.length === 1 || !!button.batchClick || button.allowMultiple === true) &&
+                items.every((item) => resolveMaybeFn(button.show ?? true, item))
+            );
+        },
+        disabled: (row: File.File) =>
+            getContextMenuFiles(row).some((item) => resolveMaybeFn(button.disabled ?? false, item)),
+        click: (row: File.File) => {
+            // Only the context menu expands the operation to the current selection.
+            const items = getContextMenuFiles(row);
+            if (button.batchClick) {
+                button.batchClick(items);
+            } else {
+                button.click?.(row);
+            }
+        },
+    })),
+);
 const tableMoreButtons = computed(() => filterRemarkButtons([...beforeButtons, ...moreBtnRename, ...afterButtons]));
 const openConvert = (item: File.File) => {
     if (!ffmpegExist.value) {
@@ -2416,7 +2474,9 @@ function buildPaths(path: string) {
 
 async function initHistory() {
     await loadInitialExistingPath(req.path);
+    if (filePageUnmounted) return;
     await search();
+    if (filePageUnmounted) return;
     history.push(req.path);
     pointer = history.length - 1;
 }
@@ -2529,6 +2589,7 @@ const changeTab = (targetPath: TabPaneName) => {
     saveStorageTabsKey();
     if (req.path !== current?.path) {
         resetDirSizeCache();
+        resetPagination();
     }
     req.path = current ? current.path : '';
     lastFilePath.value = req.path;
@@ -2561,36 +2622,35 @@ const checkFFmpeg = () => {
     });
 };
 
-const updateHeight = () => {
-    const el = fileTableRef.value;
-    if (!el) return;
-    let tabHeight = openMenuTabs.value ? 40 : -4;
-    const half = (el.offsetHeight + tabHeight) / 2;
-    dropdownMaxHeight.value = Math.max(half, 300);
-};
-
 onMounted(async () => {
     await loadPath();
+    if (filePageUnmounted) return;
     await nextTick();
+    if (filePageUnmounted) return;
     watchTitleHeight();
     window.addEventListener('resize', watchTitleHeight);
-    updateHeight();
-    window.addEventListener('resize', updateHeight);
     initShowHidden();
     initTabsAndPaths();
     await getHostMount();
+    if (filePageUnmounted) return;
     await initHistory();
+    if (filePageUnmounted) return;
     checkFFmpeg();
     await nextTick(function () {
+        if (filePageUnmounted) return;
         handlePath();
         observeResize();
     });
 });
 
+onActivated(() => fileListRequest.resume());
+onDeactivated(() => fileListRequest.pause());
+
 onBeforeUnmount(() => {
+    filePageUnmounted = true;
+    fileListRequest.dispose();
     if (resizeObserver) resizeObserver.disconnect();
     window.removeEventListener('resize', watchTitleHeight);
-    window.removeEventListener('resize', updateHeight);
     if (remarkLoadTimer.value) {
         window.clearTimeout(remarkLoadTimer.value);
     }

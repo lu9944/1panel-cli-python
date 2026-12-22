@@ -1,11 +1,14 @@
 import { AI } from '@/api/interface/ai';
 import { App } from '@/api/interface/app';
-import http from '@/api';
-import { ResPage, SearchWithPage } from '../interface';
+import http, { type RequestConfig } from '@/api';
+import { DescriptionUpdate, ResPage, SearchWithPage } from '../interface';
 import { TimeoutEnum } from '@/enums/http-enum';
 
-export const createOllamaModel = (name: string, taskID: string) => {
-    return http.post(`/ai/ollama/model`, { name: name, taskID: taskID });
+export const updateOllamaModelDescription = (params: DescriptionUpdate) => {
+    return http.post(`/ai/ollama/model/description`, params);
+};
+export const createOllamaModel = (name: string, taskID: string, description = '') => {
+    return http.post(`/ai/ollama/model`, { name: name, taskID: taskID, description });
 };
 export const recreateOllamaModel = (name: string, taskID: string) => {
     return http.post(`/ai/ollama/model/recreate`, { name: name, taskID: taskID });
@@ -43,12 +46,17 @@ export const updateBindDomain = (req: AI.BindDomain) => {
     return http.post(`/ai/domain/update`, req);
 };
 
-export const loadModelGPUDevices = (currentNode?: string) => {
-    return http.get<{ devices: AI.ModelGPUDevice[]; warnings: string[]; numaNodes: AI.ModelNUMANode[] }>(
-        '/ai/model/gpu/devices',
-        {},
-        { headers: currentNode ? { CurrentNode: currentNode } : undefined },
-    );
+export const loadModelGPUDevices = (currentNode?: string, options?: { roce: boolean; signal: AbortSignal }) => {
+    return http.get<{
+        roceAddresses?: { interface: string; ip: string }[];
+        devices: AI.ModelGPUDevice[];
+        warnings: string[];
+        vendorWarnings?: Record<string, string[]>;
+        numaNodes: AI.ModelNUMANode[];
+    }>('/ai/model/gpu/devices', options?.roce ? { roce: true } : {}, {
+        headers: currentNode ? { CurrentNode: currentNode } : undefined,
+        ...(options && { signal: options.signal, errorMessageMode: 'manual', timeout: TimeoutEnum.T_40S }),
+    });
 };
 
 export const loadGPUInfo = (refresh = false, currentNode?: string) => {
@@ -57,20 +65,19 @@ export const loadGPUInfo = (refresh = false, currentNode?: string) => {
         headers: currentNode ? { CurrentNode: currentNode } : undefined,
     });
 };
-export const getGPUOptions = (currentNode?: string) => {
+export const getGPUOptions = (currentNode?: string, config?: RequestConfig) => {
     return http.get<AI.MonitorGPUOptions>(
         `/ai/gpu/options`,
         {},
-        currentNode ? { headers: { CurrentNode: currentNode } } : {},
+        { ...(currentNode ? { headers: { CurrentNode: currentNode } } : {}), ...config },
     );
 };
-export const loadGPUMonitor = (param: AI.MonitorGPUSearch, currentNode?: string) => {
-    return http.post<AI.MonitorGPUData>(
-        `/ai/gpu/search`,
-        param,
-        TimeoutEnum.T_60S,
-        currentNode ? { CurrentNode: currentNode } : undefined,
-    );
+export const loadGPUMonitor = (param: AI.MonitorGPUSearch, currentNode?: string, config?: RequestConfig) => {
+    return http.postWithConfig<AI.MonitorGPUData>(`/ai/gpu/search`, param, {
+        timeout: TimeoutEnum.T_60S,
+        ...(currentNode ? { headers: { CurrentNode: currentNode } } : {}),
+        ...config,
+    });
 };
 
 export const pageMcpServer = (req: AI.McpServerSearch) => {
@@ -250,7 +257,10 @@ export const updateAgentAccountVerifyModel = (req: AI.AgentAccountVerifyModelUpd
 };
 
 export const discoverAgentAccountModels = (req: AI.AgentAccountModelDiscoverReq) => {
-    return http.post<AI.AgentAccountModel[]>(`/ai/accounts/models/discover`, req);
+    return http.postWithConfig<AI.AgentAccountModel[]>(`/ai/accounts/models/discover`, req, {
+        timeout: TimeoutEnum.T_60S,
+        errorMessageMode: 'manual',
+    });
 };
 
 export const createAgentAccountModel = (req: AI.AgentAccountModelCreateReq) => {
@@ -263,7 +273,7 @@ export const updateAgentAccountModel = (req: AI.AgentAccountModelUpdateReq) => {
 
 export const verifyAgentAccount = (req: { id: number }, currentNode: string) => {
     return http.postWithConfig(`/ai/accounts/verify`, req, {
-        timeout: TimeoutEnum.T_60S,
+        timeout: 20_000,
         errorMessageMode: 'manual',
         headers: { CurrentNode: currentNode },
     });
@@ -423,8 +433,10 @@ export const approveAgentChannelPairing = (req: AI.AgentChannelPairingApproveReq
 
 export const listGPUGroups = (currentNode?: string) =>
     http.get<AI.GPUGroup[]>('/ai/gpu/groups', {}, { headers: currentNode ? { CurrentNode: currentNode } : undefined });
-export const saveGPUGroup = (data: Pick<AI.GPUGroup, 'id' | 'name' | 'description' | 'imageType' | 'gpu'>) =>
-    http.post('/ai/gpu/groups/save', data);
+export const saveGPUGroup = (
+    data: Pick<AI.GPUGroup, 'id' | 'name' | 'description' | 'imageType' | 'gpu'>,
+    node?: string,
+) => http.post('/ai/gpu/groups/save', data, undefined, { CurrentNode: node });
 export const deleteGPUGroup = (id: number) => http.post('/ai/gpu/groups/del', { id });
 
 export const loadModelGPUUsage = (params: {

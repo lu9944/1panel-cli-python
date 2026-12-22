@@ -38,6 +38,12 @@ func (u *TaskLogService) Page(req dto.SearchTaskLogReq) (int64, []dto.TaskDTO, e
 	if req.TaskID != "" {
 		opts = append(opts, taskRepo.WithByID(req.TaskID))
 	}
+	if req.ResourceID != 0 {
+		opts = append(opts, taskRepo.WithResourceID(req.ResourceID))
+	}
+	if req.Operate != "" {
+		opts = append(opts, taskRepo.WithOperate(req.Operate))
+	}
 	if req.Status != "" {
 		opts = append(opts, repo.WithByStatus(req.Status))
 	}
@@ -128,7 +134,11 @@ func (u *TaskLogService) SyncForRestart() error {
 	if err != nil {
 		return err
 	}
-	return taskRepo.UpdateRunningTaskToFailed(taskRepo.WithoutScopes(excluded...))
+	// Core resumes cluster uninstall tasks from the shared task database.
+	return taskRepo.UpdateRunningTaskToFailed(
+		taskRepo.WithoutScopes(excluded...),
+		taskRepo.WithoutScopeOperation("Cluster", "TaskClusterUninstall"),
+	)
 }
 
 func (u *TaskLogService) CountExecutingTask() (int64, error) {

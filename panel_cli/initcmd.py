@@ -4,10 +4,10 @@
 1. `sudo 1pctl user-info` — 面板地址(含协议/端口/安全入口)、用户名、初始密码;
 2. 面板本地 SQLite DB(默认 /opt/1panel/db/{core,agent}.db)——
    当 user-info 因已登录过而掩码密码时,读取设置表中的 Password/EncryptKey
-   并用 AES 解密,无需用户手填。1Panel 的 DB 目录(本机 v2.5.1 为 0700 root)不能直接读取时
+   并用 AES 解密,无需用户手填。1Panel 的 DB 目录(本机 v2.6.1 为 0700 root)不能直接读取时
    自动用 `sudo -n cat` 复制快照(与 user-info 一样需要免密 sudo)。
 
-对应 1Panel v2.5.1 源码(技能目录内 `source/`):
+对应 1Panel v2.6.1 源码(技能目录内 `source/`):
 - source/core/cmd/server/cmd/user-info.go — user-info 输出与掩码逻辑(有成功登录记录即掩码)
 - source/core/utils/encrypt/encrypt.go    — StringDecrypt: base64(iv + AES-CBC(PKCS7))
 """
@@ -159,7 +159,7 @@ def _read_settings(core_db: Path, agent_db: Path, read_only: bool = True) -> dic
 def _sudo_snapshot(core_db: Path, agent_db: Path) -> tuple[Path, Path] | None:
     """DB 不可读时用 sudo -n 复制一份到私有临时目录(副本含 WAL 可正常打开)。
 
-    1Panel 的 /opt/1panel/db 在本机 v2.5.1 上为 0700 root,普通用户连 ``Path.exists()``
+    1Panel 的 /opt/1panel/db 在本机 v2.6.1 上为 0700 root,普通用户连 ``Path.exists()``
     都会因目录不可遍历而返回 False,因此这里不再先用 exists() 过滤,而是直接让
     sudo 判断/复制。
     """

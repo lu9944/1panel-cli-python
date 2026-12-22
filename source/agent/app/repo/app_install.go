@@ -30,8 +30,11 @@ type IAppInstallRepo interface {
 	ListBy(ctx context.Context, opts ...DBOption) ([]model.AppInstall, error)
 	GetFirst(opts ...DBOption) (model.AppInstall, error)
 	Create(ctx context.Context, install *model.AppInstall) error
+	SaveUpgrade(ctx context.Context, install *model.AppInstall) error
 	Save(ctx context.Context, install *model.AppInstall) error
-	UpdateStatus(install *model.AppInstall) error
+	UpdateWebUI(id uint, address string) error
+	UpdateStatus(install *model.AppInstall, matchUpdatedAt bool) error
+	FinishClusterRestore(id uint) error
 	DeleteBy(opts ...DBOption) error
 	Delete(ctx context.Context, install model.AppInstall) error
 	Page(page, size int, opts ...DBOption) (int64, []model.AppInstall, error)
@@ -47,9 +50,29 @@ func NewIAppInstallRepo() IAppInstallRepo {
 	return &AppInstallRepo{}
 }
 
-func (a *AppInstallRepo) UpdateStatus(install *model.AppInstall) error {
-	return getDb().Model(&model.AppInstall{}).Where("id = ? AND updated_at = ?", install.ID, install.UpdatedAt).
-		Updates(map[string]interface{}{"status": install.Status, "message": install.Message, "container_name": install.ContainerName}).Error
+func (a *AppInstallRepo) UpdateWebUI(id uint, address string) error {
+	result := getDb().Model(&model.AppInstall{}).Where("id = ?", id).Update("web_ui", address)
+	if result.Error == nil && result.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return result.Error
+}
+
+func (a *AppInstallRepo) UpdateStatus(install *model.AppInstall, matchUpdatedAt bool) error {
+	db := getDb().Model(&model.AppInstall{}).Where("id = ?", install.ID)
+	if matchUpdatedAt {
+		db = db.Where("updated_at = ?", install.UpdatedAt)
+	}
+	return db.Updates(map[string]interface{}{"status": install.Status, "message": install.Message, "container_name": install.ContainerName}).Error
+}
+
+func (a *AppInstallRepo) FinishClusterRestore(id uint) error {
+	result := getDb().Model(&model.AppInstall{}).Where("id = ? AND restore_pending = ?", id, true).
+		Updates(map[string]interface{}{"restore_pending": false, "status": constant.StatusRunning, "message": ""})
+	if result.Error == nil && result.RowsAffected == 0 {
+		return gorm.ErrRecordNotFound
+	}
+	return result.Error
 }
 
 func (a *AppInstallRepo) WithDetailIdsIn(detailIds []uint) DBOption {
@@ -146,12 +169,28 @@ func (a *AppInstallRepo) GetSnapshot(ctx context.Context, id uint) (model.AppIns
 }
 
 func (a *AppInstallRepo) Create(ctx context.Context, install *model.AppInstall) error {
-	db := getTx(ctx).Model(&model.AppInstall{})
-	return db.Omit(clause.Associations).Create(&install).Error
+	return a.writeVersion(ctx, install, true)
+}
+
+func (a *AppInstallRepo) SaveUpgrade(ctx context.Context, install *model.AppInstall) error {
+	return a.writeVersion(ctx, install, false)
+}
+
+func (a *AppInstallRepo) writeVersion(ctx context.Context, install *model.AppInstall, create bool) error {
+	return getTx(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := CheckAvailableAppDetail(tx, install.AppId, install.AppDetailId, install.Version); err != nil {
+			return err
+		}
+		tx = tx.Omit(clause.Associations)
+		if create {
+			return tx.Create(install).Error
+		}
+		return tx.Omit("RestorePending").Save(install).Error
+	})
 }
 
 func (a *AppInstallRepo) Save(ctx context.Context, install *model.AppInstall) error {
-	return getTx(ctx).Omit("App").Save(&install).Error
+	return getTx(ctx).Omit("App", "RestorePending").Save(install).Error
 }
 
 func (a *AppInstallRepo) DeleteBy(opts ...DBOption) error {

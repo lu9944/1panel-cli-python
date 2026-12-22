@@ -6,6 +6,7 @@ export namespace App {
         enabled: boolean;
     }
     export interface App extends CommonModel {
+        clusterOnly?: boolean;
         name: string;
         icon?: string;
         key: string;
@@ -110,6 +111,8 @@ export namespace App {
         required: boolean;
         default: any;
         envKey: string;
+        disabled?: boolean;
+        rule?: string;
         key?: string;
         values?: ServiceParam[];
         child?: FromFieldChild;
@@ -149,6 +152,7 @@ export namespace App {
     }
 
     export interface AppInstallSearch extends ReqPage {
+        appStore?: boolean;
         name?: string;
         tags?: string[];
         update?: boolean;
@@ -182,6 +186,13 @@ export namespace App {
         appStatus?: string;
         appType?: string;
         version?: string;
+    }
+
+    export interface ClusterReplicaSource {
+        host: string;
+        port: number;
+        internal: boolean;
+        mappedPort: number;
     }
 
     export interface AppInstalledInfo {
@@ -325,6 +336,7 @@ export namespace App {
         params: InstallParams[];
         rawCompose?: string;
         isEdit?: boolean;
+        currentTemplateUnavailable?: boolean;
         cpuQuota: number;
         memoryLimit: number;
         memoryUnit: string;
@@ -360,6 +372,8 @@ export namespace App {
     export interface CancelAppIgnore {
         id: number;
     }
+
+    export type AppSyncType = 'local' | 'remote';
 
     export interface AppStoreSync {
         taskID: string;

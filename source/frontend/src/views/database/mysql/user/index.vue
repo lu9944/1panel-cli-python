@@ -1,17 +1,18 @@
 <template>
-    <DrawerPro v-model="drawerVisible" :header="$t('commons.table.user')" size="60%">
+    <DrawerPro v-model="drawerVisible" :header="$t('commons.table.user')" size="50%">
         <div class="drawer-toolbar">
             <el-button type="primary" @click="openUserDialog()">
                 {{ $t('commons.button.create') }}
             </el-button>
         </div>
         <ComplexTable :data="users" :heightDiff="260">
-            <el-table-column :label="$t('commons.table.user')" show-overflow-tooltip prop="username" min-width="180">
+            <el-table-column :label="$t('commons.table.user')" prop="username" min-width="180">
                 <template #default="{ row }">
-                    <span>{{ row.username }}@{{ row.host }}</span>
-                    <el-tag v-if="row.isDelete" round type="info" class="ml-1" size="small">
-                        {{ $t('database.isDelete') }}
-                    </el-tag>
+                    <MysqlUserInfo :username="row.username" :host="row.host">
+                        <el-tag v-if="row.isDelete" round type="info" class="ml-1" size="small">
+                            {{ $t('database.isDelete') }}
+                        </el-tag>
+                    </MysqlUserInfo>
                 </template>
             </el-table-column>
             <el-table-column :label="$t('commons.login.password')" prop="password" min-width="120">
@@ -143,7 +144,7 @@
             v-loading="loading"
         >
             <el-form-item :label="$t('commons.login.username')">
-                <el-input :model-value="`${supplementForm.username}@${supplementForm.host}`" disabled />
+                <MysqlUserInfo :username="supplementForm.username" :host="supplementForm.host" />
             </el-form-item>
             <el-form-item :label="$t('commons.login.password')" prop="password">
                 <el-input type="password" clearable show-password v-model.trim="supplementForm.password" />
@@ -161,13 +162,10 @@
         </template>
     </DialogPro>
 
-    <DialogPro
-        v-model="deleteDialogVisible"
-        :title="$t('commons.button.delete') + ' - ' + deleteUserIdentity"
-        size="small"
-    >
+    <DialogPro v-model="deleteDialogVisible" :title="$t('commons.button.delete')" size="small">
         <div v-loading="loading">
-            <div class="delete-user-title">{{ deleteUserIdentity }} {{ $t('database.userBoundDatabases') }}</div>
+            <MysqlUserInfo :username="deleteUser.username" :host="deleteUser.host" />
+            <div class="delete-user-section">{{ $t('database.userBoundDatabases') }}</div>
             <div class="delete-user-section">
                 <div v-if="deleteUserDbs.length === 0" class="delete-user-empty">-</div>
                 <div v-else class="bind-db-list delete-user-dbs">
@@ -184,7 +182,15 @@
                     </span>
                     <span style="font-size: 12px">{{ $t('database.deleteUserHelper') }}</span>
                 </div>
-                <el-input v-model="deleteConfirmInput" :placeholder="deleteUserIdentity" />
+                <el-input v-model="deleteConfirmInput" :placeholder="deleteUserIdentity">
+                    <template #append>
+                        <AutoFillButton
+                            v-model="deleteConfirmInput"
+                            :confirmation-text="deleteUserIdentity"
+                            :disabled="loading"
+                        />
+                    </template>
+                </el-input>
             </div>
         </div>
         <template #footer>
@@ -205,13 +211,17 @@
 <script lang="ts" setup>
 import { TABLE_TOOLTIP_OPTIONS } from '@/components/table/shared';
 import { computed, reactive, ref } from 'vue';
+import AutoFillButton from '@/components/auto-fill-button/index.vue';
+import { ElMessageBox } from 'element-plus';
 import Tooltip from '@/components/tooltip/index.vue';
+import MysqlUserInfo from '../components/user-info.vue';
 import i18n from '@/lang';
 import { Rules } from '@/global/form-rules';
 import { MsgSuccess } from '@/utils/message';
 import { Database } from '@/api/interface/database';
 import {
     createMysqlUser,
+    checkMysqlUserPassword,
     deleteMysqlUser,
     grantMysqlUser,
     revokeMysqlGrant,
@@ -444,6 +454,28 @@ const submitUser = async () => {
         loading.value = true;
         if (userDialogMode.value === 'edit') {
             try {
+                if (userForm.password) {
+                    const result = await checkMysqlUserPassword({
+                        database: database.value,
+                        username: userForm.username,
+                        host: originalHost.value,
+                        newHost: userForm.host,
+                    });
+                    if (result.data?.length) {
+                        const confirmed = await ElMessageBox.confirm(
+                            i18n.global.t('database.changePasswordHelper') + '\n' + result.data.join(', '),
+                            i18n.global.t('database.changePassword'),
+                            {
+                                confirmButtonText: i18n.global.t('database.restartNow'),
+                                cancelButtonText: i18n.global.t('commons.button.cancel'),
+                                type: 'warning',
+                            },
+                        )
+                            .then(() => true)
+                            .catch(() => false);
+                        if (!confirmed) return;
+                    }
+                }
                 const selectedDbs = userForm.dbs || [];
                 const addDbs = selectedDbs.filter((item) => !originalDbs.value.includes(item));
                 const removeDbs = originalDbs.value.filter((item) => !selectedDbs.includes(item));
@@ -591,12 +623,6 @@ defineExpose({
         text-overflow: ellipsis;
         white-space: nowrap;
     }
-}
-.delete-user-title {
-    margin-bottom: 12px;
-    font-size: 14px;
-    font-weight: 500;
-    line-height: 20px;
 }
 .delete-user-section {
     margin-top: 12px;

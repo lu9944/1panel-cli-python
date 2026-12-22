@@ -55,7 +55,7 @@
                     </el-table-column>
                     <el-table-column :label="$t('commons.table.status')" prop="status">
                         <template #default="{ row }">
-                            <RuntimeStatus :row="row" />
+                            <RuntimeStatus :row="row" @open-log="openLog(row)" />
                         </template>
                     </el-table-column>
                     <el-table-column :label="$t('commons.button.log')" prop="path" min-width="90px">
@@ -126,7 +126,7 @@ import PortJump from '@/views/website/runtime/components/port-jump.vue';
 import TaskLog from '@/components/log/task/index.vue';
 import Terminal from '@/views/website/runtime/components/terminal.vue';
 import DockerStatus from '@/views/container/docker-status/index.vue';
-import { disabledButton } from '@/utils/runtime';
+import { disabledButton, findExecutingRuntimeTask, isRuntimeCreating } from '@/utils/runtime';
 import { operateRuntime, updateRuntimeRemark } from '../common/utils';
 import { routerToFileWithPath } from '@/utils/router';
 import { useGlobalStore } from '@/composables/useGlobalStore';
@@ -169,7 +169,7 @@ const buttons = [
         label: i18n.global.t('commons.operate.stop'),
         permission: true,
         click: function (row: Runtime.Runtime) {
-            operateRuntime('down', row.id, loading, search);
+            operateRuntime('down', row, loading, search);
         },
         disabled: function (row: Runtime.Runtime) {
             return disabledButton(row, 'stop');
@@ -179,7 +179,7 @@ const buttons = [
         label: i18n.global.t('commons.operate.start'),
         permission: true,
         click: function (row: Runtime.Runtime) {
-            operateRuntime('up', row.id, loading, search);
+            operateRuntime('up', row, loading, search);
         },
         disabled: function (row: Runtime.Runtime) {
             return disabledButton(row, 'start');
@@ -189,7 +189,7 @@ const buttons = [
         label: i18n.global.t('commons.button.restart'),
         permission: true,
         click: function (row: Runtime.Runtime) {
-            operateRuntime('restart', row.id, loading, search);
+            operateRuntime('restart', row, loading, search);
         },
         disabled: function (row: Runtime.Runtime) {
             return disabledButton(row, 'restart');
@@ -258,14 +258,21 @@ const openDelete = async (row: Runtime.Runtime) => {
     RuntimeDeleteCheck(row.id).then(async (res) => {
         const items = res.data;
         if (res.data && res.data.length > 0) {
-            checkRef.value.acceptParams({ items: items, key: 'website', installID: row.id });
+            checkRef.value.acceptParams({ items: items, key: 'website', installID: row.id, name: row.name });
         } else {
             deleteRef.value.acceptParams(row.id, row.name);
         }
     });
 };
 
-const openLog = (row: any) => {
+const openLog = async (row: any) => {
+    if (isRuntimeCreating(row.status)) {
+        const taskID = await findExecutingRuntimeTask(row.id);
+        if (taskID) {
+            taskLogRef.value.openWithTaskID(taskID);
+            return;
+        }
+    }
     composeLogRef.value.acceptParams({
         compose: row.path + '/docker-compose.yml',
         resource: row.name,

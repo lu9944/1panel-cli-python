@@ -51,6 +51,7 @@ type IMysqlService interface {
 	ListGrantSummary(req dto.MysqlGrantSummarySearch) (map[string][]dto.MysqlUser, error)
 	CreateUser(req dto.MysqlUserCreate) error
 	UpdateUser(req dto.MysqlUserUpdate) error
+	CheckUserPassword(req dto.MysqlUserPasswordCheck) ([]string, error)
 	ChangeUserPassword(req dto.MysqlUserPassword) error
 	SaveUserPassword(req dto.MysqlUserPassword) error
 	DeleteUser(req dto.MysqlUserDelete) error
@@ -472,6 +473,9 @@ type mysqlCreation struct {
 }
 
 func prepareMysqlCreation(req dto.MysqlDBCreate) (*mysqlCreation, error) {
+	if req.Name == "*" || req.Username == "*" {
+		return nil, buserr.New("ErrCmdIllegal")
+	}
 	if cmd.CheckIllegal(req.Name, req.Username, req.Password, req.Format, req.Collation, req.Permission) || strings.Contains(req.Password, " ") {
 		return nil, buserr.New("ErrCmdIllegal")
 	}
@@ -675,7 +679,7 @@ func (u *MysqlService) ListGrantSummary(req dto.MysqlGrantSummarySearch) (map[st
 }
 
 func (u *MysqlService) CreateUser(req dto.MysqlUserCreate) error {
-	if cmd.CheckIllegal(req.Username, req.Password, req.Host) || strings.Contains(req.Password, " ") {
+	if req.Username == "*" || cmd.CheckIllegal(req.Username, req.Password, req.Host) || strings.Contains(req.Password, " ") {
 		return buserr.New("ErrCmdIllegal")
 	}
 	dbs := make([]string, 0, len(req.DBs))
@@ -875,6 +879,52 @@ func (u *MysqlService) UpdateUser(req dto.MysqlUserUpdate) error {
 	user.IsDelete = false
 	user.Description = req.Description
 	return databaseUserRepo.Save(&user)
+}
+
+func (u *MysqlService) CheckUserPassword(req dto.MysqlUserPasswordCheck) ([]string, error) {
+	if err := checkMysqlNormalUser(req.Username); err != nil {
+		return nil, err
+	}
+	hosts, err := parseMysqlHosts(req.Host, false)
+	if err != nil {
+		return nil, err
+	}
+	req.Host = hosts[0]
+	newHosts, err := parseMysqlHosts(req.NewHost, false)
+	if err != nil {
+		return nil, err
+	}
+	dbType, err := resolveDatabaseUserType(req.Database)
+	if err != nil {
+		return nil, err
+	}
+	cli, _, err := LoadMysqlClientByFrom(req.Database)
+	if err != nil {
+		return nil, err
+	}
+	defer cli.Close()
+	grants, err := cli.ListGrants(300)
+	if err != nil {
+		return nil, err
+	}
+	var dbs []string
+	for _, grant := range grants {
+		if grant.Username == req.Username && grant.Host == req.Host {
+			dbs = append(dbs, grant.Database)
+		}
+	}
+	if len(dbs) == 0 {
+		return []string{}, nil
+	}
+	targets, err := loadMysqlUserAppTargets(dbType, req.Database, req.Username, newHosts[0], dbs...)
+	if err != nil {
+		return nil, err
+	}
+	names := make([]string, 0, len(targets))
+	for _, target := range targets {
+		names = append(names, target.Name)
+	}
+	return names, nil
 }
 
 func (u *MysqlService) ChangeUserPassword(req dto.MysqlUserPassword) error {

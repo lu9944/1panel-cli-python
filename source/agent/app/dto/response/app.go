@@ -23,9 +23,10 @@ type AppUpdateRes struct {
 
 type AppDTO struct {
 	model.App
-	Installed bool     `json:"installed"`
-	Versions  []string `json:"versions"`
-	Tags      []TagDTO `json:"tags"`
+	ClusterOnly bool     `json:"clusterOnly,omitempty"`
+	Installed   bool     `json:"installed"`
+	Versions    []string `json:"versions"`
+	Tags        []TagDTO `json:"tags"`
 }
 
 type AppItem struct {
@@ -153,6 +154,10 @@ type AppInstallInfo struct {
 	AppKey      string `json:"appKey"`
 	AppPorts    []int  `json:"appPorts"`
 
+	RecoveryRequired bool   `json:"recoveryRequired,omitempty"`
+	RecoveryTaskID   string `json:"recoveryTaskID,omitempty"`
+	RestorePending   bool   `json:"restorePending,omitempty"`
+
 	Env map[string]interface{} `json:"env"`
 }
 
@@ -189,15 +194,16 @@ type AppParam struct {
 }
 
 type AppConfig struct {
-	GPU                     *dto.ModelGPUConfig `json:"gpu,omitempty"`
-	AppKey                  string              `json:"appKey"`
-	Name                    string              `json:"name"`
-	HttpPort                int                 `json:"httpPort"`
-	SyncModelAccount        bool                `json:"syncModelAccount"`
-	ModelAccountBaseURLType string              `json:"modelAccountBaseURLType"`
-	ModelAccountBaseURL     string              `json:"modelAccountBaseURL"`
-	Params                  []AppParam          `json:"params"`
-	RawCompose              string              `json:"rawCompose"`
-	IsEdit                  bool                `json:"isEdit"`
+	GPU                        *dto.ModelGPUConfig `json:"gpu,omitempty"`
+	AppKey                     string              `json:"appKey"`
+	Name                       string              `json:"name"`
+	HttpPort                   int                 `json:"httpPort"`
+	SyncModelAccount           bool                `json:"syncModelAccount"`
+	ModelAccountBaseURLType    string              `json:"modelAccountBaseURLType"`
+	ModelAccountBaseURL        string              `json:"modelAccountBaseURL"`
+	Params                     []AppParam          `json:"params"`
+	RawCompose                 string              `json:"rawCompose"`
+	IsEdit                     bool                `json:"isEdit"`
+	CurrentTemplateUnavailable bool                `json:"currentTemplateUnavailable,omitempty"`
 	request.AppContainerConfig
 }

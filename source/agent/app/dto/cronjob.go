@@ -81,6 +81,7 @@ type CronjobOperate struct {
 	RetryTimes        int    `json:"retryTimes" validate:"number,min=0"`
 	Timeout           uint   `json:"timeout" validate:"number,min=1"`
 	IgnoreErr         bool   `json:"ignoreErr"`
+	CompressType      string `json:"compressType"`
 	Secret            string `json:"secret"`
 	Args              string `json:"args"`
 
@@ -157,6 +158,7 @@ type CronjobInfo struct {
 	LastRecordStatus string `json:"lastRecordStatus"`
 	LastRecordTime   string `json:"lastRecordTime"`
 	Status           string `json:"status"`
+	CompressType     string `json:"compressType"`
 	Secret           string `json:"secret"`
 	Args             string `json:"args"`
 
@@ -183,11 +185,14 @@ type CronjobTrans struct {
 	URL           string       `json:"url"`
 	URLItems      []CronjobURL `json:"urlItems"`
 
-	ScriptName string        `json:"scriptName"`
-	Apps       []TransHelper `json:"apps"`
-	Websites   []string      `json:"websites"`
-	DBType     string        `json:"dbType"`
-	DBNames    []TransHelper `json:"dbName"`
+	ScriptName              string                `json:"scriptName"`
+	Apps                    []TransHelper         `json:"apps"`
+	Websites                []string              `json:"websites"`
+	WebsiteSelectionVersion int                   `json:"websiteSelectionVersion,omitempty"`
+	AllWebsites             bool                  `json:"allWebsites,omitempty"`
+	WebsiteGroups           []CronjobWebsiteGroup `json:"websiteGroups,omitempty"`
+	DBType                  string                `json:"dbType"`
+	DBNames                 []TransHelper         `json:"dbName"`
 
 	ExclusionRules string `json:"exclusionRules"`
 
@@ -199,6 +204,7 @@ type CronjobTrans struct {
 	Timeout      uint                `json:"timeout"`
 	IgnoreErr    bool                `json:"ignoreErr"`
 	SnapshotRule SnapshotTransHelper `json:"snapshotRule"`
+	CompressType string              `json:"compressType"`
 	Secret       string              `json:"secret"`
 	Args         string              `json:"args"`
 
@@ -233,14 +239,21 @@ type SearchRecord struct {
 }
 
 type Record struct {
-	ID         uint   `json:"id"`
-	CronjobID  uint   `json:"cronjobID"`
-	TaskID     string `json:"taskID"`
-	StartTime  string `json:"startTime"`
-	Records    string `json:"records"`
-	Status     string `json:"status"`
-	Message    string `json:"message"`
-	TargetPath string `json:"targetPath"`
-	Interval   int    `json:"interval"`
-	File       string `json:"file"`
+	SkippedCount uint   `json:"skippedCount"`
+	ID           uint   `json:"id"`
+	CronjobID    uint   `json:"cronjobID"`
+	TaskID       string `json:"taskID"`
+	StartTime    string `json:"startTime"`
+	Records      string `json:"records"`
+	Status       string `json:"status"`
+	Message      string `json:"message"`
+	TargetPath   string `json:"targetPath"`
+	Interval     int    `json:"interval"`
+	File         string `json:"file"`
+}
+
+// CronjobWebsiteGroup keeps a portable group name and a fallback snapshot.
+type CronjobWebsiteGroup struct {
+	Name     string   `json:"name"`
+	Websites []string `json:"websites"`
 }

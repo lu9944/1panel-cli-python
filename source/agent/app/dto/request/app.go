@@ -73,6 +73,7 @@ type AppInstalledSearch struct {
 	All         bool     `json:"all"`
 	Sync        bool     `json:"sync"`
 	CheckUpdate bool     `json:"checkUpdate"`
+	AppStore    bool     `json:"appStore"`
 }
 
 type AppInstalledInfo struct {
@@ -105,7 +106,8 @@ type AppInstalledOperate struct {
 	DeleteImage      bool                       `json:"deleteImage"`
 	Favorite         bool                       `json:"favorite"`
 
-	UseLifecycleScripts bool `json:"-"`
+	TrackClusterLifecycle bool `json:"trackClusterLifecycle,omitempty"`
+	UseLifecycleScripts   bool `json:"-"`
 }
 
 type AppInstallUpgrade struct {

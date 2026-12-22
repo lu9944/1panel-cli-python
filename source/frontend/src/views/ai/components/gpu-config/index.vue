@@ -286,12 +286,42 @@
                     <el-checkbox value="compute">compute</el-checkbox>
                 </el-checkbox-group>
             </el-form-item>
-            <span v-if="selectingDevices && gpuWarnings.length" class="input-help">{{ gpuWarnings.join('; ') }}</span>
         </div>
+        <template v-if="!loading">
+            <p v-for="warning in gpuWarnings" :key="warning" class="input-help">{{ warning }}</p>
+            <el-alert
+                v-for="warning in vendorWarnings[imageType] || []"
+                :key="warning"
+                :title="warning"
+                type="warning"
+                :closable="false"
+                class="mt-2"
+            />
+            <template v-if="!selectingDevices || (!groupEditor && hasMultipleGPUs && selectionMode !== 'custom')">
+                <div
+                    v-for="device in (gpuDevices || []).filter(
+                        (item) => item.type === imageType && item.warnings?.length,
+                    )"
+                    :key="device.id"
+                    class="mt-2"
+                >
+                    <span>{{ device.name }}</span>
+                    <el-alert
+                        v-for="warning in device.warnings"
+                        :key="warning"
+                        :title="warning"
+                        type="warning"
+                        :closable="false"
+                        class="mt-1"
+                    />
+                </div>
+            </template>
+        </template>
     </component>
     <GroupOperate
         v-if="!groupEditor && groupEditorVisible"
         v-model:visible="groupEditorVisible"
+        :node="props.node"
         :groups="groups"
         :devices="gpuDevices || []"
         :image-type="imageType"
@@ -308,18 +338,23 @@ import { loadModelGPUDevices, listGPUGroups } from '@/api/modules/ai';
 import i18n from '@/lang';
 import { useGlobalStore } from '@/composables/useGlobalStore';
 
-const props = withDefaults(defineProps<{ imageType?: string; collapsed?: boolean; groupEditor?: boolean }>(), {
-    imageType: 'nvidia',
-    collapsed: false,
-    groupEditor: false,
-});
+const props = withDefaults(
+    defineProps<{ node?: string; imageType?: string; collapsed?: boolean; groupEditor?: boolean }>(),
+    {
+        imageType: 'nvidia',
+        collapsed: false,
+        groupEditor: false,
+    },
+);
 const GroupOperate = defineAsyncComponent(() => import('@/views/ai/gpu/groups/operate/index.vue'));
 const groupEditorVisible = ref(false);
-const { currentNode } = useGlobalStore();
+const { currentNode: pageNode } = useGlobalStore();
+const currentNode = computed(() => props.node || pageNode.value);
 const model = defineModel<AI.ModelGPUConfig>({ required: true });
 const sectionRef = ref<HTMLDetailsElement>();
 const loading = ref(false);
 const gpuWarnings = ref<string[]>([]);
+const vendorWarnings = ref<Record<string, string[]>>({});
 const gpuDevices = ref<AI.ModelGPUDevice[]>();
 const hasMultipleGPUs = computed(() => (gpuDevices.value?.length || 0) > 1);
 const numaNodes = ref<AI.ModelNUMANode[]>([]);
@@ -560,6 +595,7 @@ const init = async (create: boolean) => {
 
     gpuDevices.value = undefined;
     gpuWarnings.value = [];
+    vendorWarnings.value = {};
     numaNodes.value = [];
     model.value.numa ??= { mode: 'off', nodes: [] };
     if (create) {
@@ -575,7 +611,7 @@ const init = async (create: boolean) => {
     groups.value = [];
     groupsFailed.value = false;
     try {
-        const { data } = await loadModelGPUDevices();
+        const { data } = await loadModelGPUDevices(props.node);
         if (version !== requestVersion) return;
         gpuDevices.value = data.devices || [];
         if (props.imageType === 'nvidia' && model.value.mode === 'devices') {
@@ -596,13 +632,14 @@ const init = async (create: boolean) => {
         }
         numaNodes.value = data.numaNodes || [];
         gpuWarnings.value = data.warnings || [];
+        vendorWarnings.value = data.vendorWarnings || {};
         if (create) model.value.enabled = hasSupportedGPU.value;
         if (!hasMultipleGPUs.value) {
             selectionMode.value = 'custom';
             model.value.group = undefined;
         } else if (!props.groupEditor) {
             try {
-                const { data: groupData } = await listGPUGroups();
+                const { data: groupData } = await listGPUGroups(props.node);
                 if (version !== requestVersion) return;
                 groups.value = groupData || [];
             } catch {

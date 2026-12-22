@@ -39,6 +39,14 @@ export const updateWebsite = (req: Website.WebSiteUpdateReq, node?: string) => {
     return http.post<any>(`/websites/update${query}`, req);
 };
 
+export const updateWebsiteFavorite = (req: Website.WebsiteFavorite) => {
+    return http.post<any>(`/websites/favorite`, req);
+};
+
+export const updateWebsiteSort = (req: Website.WebsiteSort) => {
+    return http.post<any>(`/websites/sort/update`, req);
+};
+
 export const getWebsite = (id: number) => {
     return http.get<Website.WebsiteDTO>(`/websites/${id}`);
 };
@@ -93,6 +101,26 @@ export const updateDnsAccount = (req: Website.DnsAccountUpdate) => {
 
 export const deleteDnsAccount = (req: Website.DelReq) => {
     return http.post<any>(`/websites/dns/del`, req);
+};
+
+export const searchDnsZones = (req: Website.DnsZoneSearch) => {
+    return http.post<Website.DnsZone[]>(`/websites/dns/record/zones`, req);
+};
+
+export const searchDnsRecords = (req: Website.DnsRecordSearch) => {
+    return http.post<Website.DnsRecord[]>(`/websites/dns/record/search`, req);
+};
+
+export const createDnsRecord = (req: Website.DnsRecordOperate) => {
+    return http.post<any>(`/websites/dns/record`, req);
+};
+
+export const updateDnsRecord = (req: Website.DnsRecordOperate) => {
+    return http.post<any>(`/websites/dns/record/update`, req);
+};
+
+export const deleteDnsRecord = (req: Website.DnsRecordDelete) => {
+    return http.post<any>(`/websites/dns/record/del`, req);
 };
 
 export const searchAcmeAccount = (req: ReqPage) => {
@@ -465,4 +493,8 @@ export const importCA = (params: {
     privateKeyPath?: string;
 }) => {
     return http.post(`/websites/ca/import`, params);
+};
+
+export const batchChangePHPVersion = (req: Website.BatchPHPVersionChange) => {
+    return http.post<Website.BatchPHPVersionResult[]>(`/websites/php/version/batch`, req, 600000);
 };

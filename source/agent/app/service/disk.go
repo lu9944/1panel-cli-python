@@ -17,7 +17,12 @@ import (
 
 type DiskService struct{}
 
+type PartitionDependencies struct {
+	Installed bool `json:"installed"`
+}
+
 type IDiskService interface {
+	GetPartitionDependencies() PartitionDependencies
 	GetCompleteDiskInfo() (*response.CompleteDiskInfo, error)
 	PartitionDisk(req request.DiskPartitionRequest) (string, error)
 	MountDisk(req request.DiskMountRequest) error
@@ -26,6 +31,14 @@ type IDiskService interface {
 
 func NewIDiskService() IDiskService {
 	return &DiskService{}
+}
+
+func partitionToolsAvailable() bool {
+	return cmd.Which("parted") && cmd.Which("partprobe")
+}
+
+func (s *DiskService) GetPartitionDependencies() PartitionDependencies {
+	return PartitionDependencies{Installed: partitionToolsAvailable()}
 }
 
 func (s *DiskService) GetCompleteDiskInfo() (*response.CompleteDiskInfo, error) {
@@ -66,6 +79,9 @@ func (s *DiskService) PartitionDisk(req request.DiskPartitionRequest) (string, e
 		return "", buserr.WithName("DeviceIsMounted", req.Device)
 	}
 
+	if !partitionToolsAvailable() {
+		return "", buserr.New("PartedNotFound")
+	}
 	cmdMgr := cmd.NewCommandMgr(cmd.WithTimeout(10 * time.Second))
 	if err := cmdMgr.Run("partprobe", req.Device); err != nil {
 		return "", buserr.WithErr("PartitionDiskErr", err)

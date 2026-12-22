@@ -1234,6 +1234,9 @@ var NormalizeAgentAccountVerifiedStatus = &gormigrate.Migration{
 		if err := tx.AutoMigrate(&model.AgentAccount{}); err != nil {
 			return err
 		}
+		if !tx.Migrator().HasColumn(&model.AgentAccount{}, "verified") {
+			return nil
+		}
 		return tx.Model(&model.AgentAccount{}).
 			Where("provider IN ?", []string{"custom", "ollama", "kimi-coding"}).
 			Update("verified", false).Error
@@ -1954,5 +1957,103 @@ var AddCronjobURLItems = &gormigrate.Migration{
 			return nil
 		}
 		return tx.Migrator().AddColumn(&model.Cronjob{}, "URLItemsJSON")
+	},
+}
+
+var AddAgentAccountStatus = &gormigrate.Migration{
+	ID: "20261116-add-agent-account-status",
+	Migrate: func(tx *gorm.DB) error {
+		if err := tx.AutoMigrate(&model.AgentAccount{}); err != nil {
+			return err
+		}
+		if err := tx.Model(&model.AgentAccount{}).Where("status IS NULL OR status = ?", "").Update("status", constant.StatusPending).Error; err != nil {
+			return err
+		}
+		if tx.Migrator().HasColumn(&model.AgentAccount{}, "verified") {
+			if err := tx.Model(&model.AgentAccount{}).Where("verified = ?", true).Update("status", constant.StatusSuccess).Error; err != nil {
+				return err
+			}
+		}
+		if tx.Migrator().HasColumn(&model.AgentAccount{}, "verify_error") {
+			if err := tx.Model(&model.AgentAccount{}).Where("verify_error <> ?", "").Update("status", constant.StatusFailed).Error; err != nil {
+				return err
+			}
+		}
+		if tx.Migrator().HasColumn(&model.AgentAccount{}, "verifying") {
+			return tx.Model(&model.AgentAccount{}).Where("verifying = ?", true).Update("status", constant.StatusWaiting).Error
+		}
+		return nil
+	},
+}
+
+var AddSSLSyncDir = &gormigrate.Migration{
+	ID: "20261124-add-ssl-sync-dir",
+	Migrate: func(db *gorm.DB) error {
+		if db.Migrator().HasColumn(&model.WebsiteSSL{}, "SyncDir") {
+			return nil
+		}
+		return db.Migrator().AddColumn(&model.WebsiteSSL{}, "SyncDir")
+	},
+}
+
+var AddOllamaModelDescription = &gormigrate.Migration{
+	ID: "20261126-add-ollama-model-description",
+	Migrate: func(tx *gorm.DB) error {
+		return tx.AutoMigrate(&model.OllamaModel{})
+	},
+}
+
+var AddWebsiteSortOrder = &gormigrate.Migration{
+	ID: "20261205-add-website-sort-order",
+	Migrate: func(tx *gorm.DB) error {
+		if err := tx.AutoMigrate(&model.Website{}); err != nil {
+			return err
+		}
+		if err := tx.Model(&model.Website{}).Where("favorite IS NULL").UpdateColumn("favorite", false).Error; err != nil {
+			return err
+		}
+		var websites []model.Website
+		if err := tx.Select("id", "favorite", "created_at").
+			Order("favorite DESC, created_at DESC, id DESC").
+			Find(&websites).Error; err != nil {
+			return err
+		}
+		for index, website := range websites {
+			if err := tx.Model(&model.Website{}).
+				Where("id = ?", website.ID).
+				UpdateColumn("sort_order", index).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	},
+}
+
+var AddAppInstallRestorePending = &gormigrate.Migration{
+	ID: "20261207-add-app-install-restore-pending",
+	Migrate: func(tx *gorm.DB) error {
+		migrator := tx.Migrator()
+		if migrator.HasColumn(&model.AppInstall{}, "RestorePending") {
+			return nil
+		}
+		return migrator.AddColumn(&model.AppInstall{}, "RestorePending")
+	},
+}
+
+var AddCronjobSkippedCount = &gormigrate.Migration{
+	ID: "20261208-add-cronjob-skipped-count",
+	Migrate: func(tx *gorm.DB) error {
+		return tx.AutoMigrate(&model.JobRecords{})
+	},
+}
+
+var AddFileShareTargetPath = &gormigrate.Migration{
+	ID: "20261209-add-file-share-target-path",
+	Migrate: func(tx *gorm.DB) error {
+		migrator := tx.Migrator()
+		if migrator.HasColumn(&model.FileShare{}, "TargetPath") {
+			return nil
+		}
+		return migrator.AddColumn(&model.FileShare{}, "TargetPath")
 	},
 }

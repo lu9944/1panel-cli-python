@@ -136,6 +136,8 @@ export namespace Container {
         mode: string;
     }
     export interface ContainerInfo {
+        checkStatus?: string;
+        sourceImage?: string;
         latestVersion?: string;
         targetImage?: string;
         hasUpdate?: boolean;
@@ -365,6 +367,8 @@ export namespace Container {
         forcePull: boolean;
     }
     export interface ComposeOperation {
+        taskID?: string;
+        forcePull?: boolean;
         name: string;
         operation: string;
         path: string;

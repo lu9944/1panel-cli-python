@@ -3,21 +3,30 @@ package dto
 import "time"
 
 type ModelGPUDevice struct {
-	Index       int    `json:"index"`
-	MemoryUsed  string `json:"memoryUsed"`
-	MemoryTotal string `json:"memoryTotal"`
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Type        string `json:"type"`
-	UUID        string `json:"uuid,omitempty"`
-	Available   bool   `json:"available"`
-	NUMANode    *int   `json:"numaNode,omitempty"`
+	SharedMemory bool     `json:"sharedMemory,omitempty"`
+	Warnings     []string `json:"warnings,omitempty"`
+	Index        int      `json:"index"`
+	MemoryUsed   string   `json:"memoryUsed"`
+	MemoryTotal  string   `json:"memoryTotal"`
+	ID           string   `json:"id"`
+	Name         string   `json:"name"`
+	Type         string   `json:"type"`
+	UUID         string   `json:"uuid,omitempty"`
+	Available    bool     `json:"available"`
+	NUMANode     *int     `json:"numaNode,omitempty"`
+}
+
+type RoCEAddress struct {
+	Interface string `json:"interface"`
+	IP        string `json:"ip"`
 }
 
 type ModelGPUDevices struct {
-	Devices   []ModelGPUDevice `json:"devices"`
-	Warnings  []string         `json:"warnings"`
-	NUMANodes []ModelNUMANode  `json:"numaNodes"`
+	RoCEAddresses  []RoCEAddress       `json:"roceAddresses,omitempty"`
+	VendorWarnings map[string][]string `json:"vendorWarnings,omitempty"`
+	Devices        []ModelGPUDevice    `json:"devices"`
+	Warnings       []string            `json:"warnings"`
+	NUMANodes      []ModelNUMANode     `json:"numaNodes"`
 }
 
 type ModelNUMANode struct {
@@ -63,6 +72,7 @@ type ModelGPUConfig struct {
 }
 
 type OllamaModelInfo struct {
+	Description  string `json:"description"`
 	ID           uint   `json:"id"`
 	Name         string `json:"name"`
 	Size         string `json:"size"`
@@ -75,8 +85,9 @@ type OllamaModelInfo struct {
 }
 
 type OllamaModelName struct {
-	Name   string `json:"name"`
-	TaskID string `json:"taskID"`
+	Description string `json:"description" validate:"max=256"`
+	Name        string `json:"name"`
+	TaskID      string `json:"taskID"`
 }
 
 type OllamaModelAccountSync struct {

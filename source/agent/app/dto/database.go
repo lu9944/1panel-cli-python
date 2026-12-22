@@ -108,6 +108,11 @@ type MysqlUserDelete struct {
 	Host     string `json:"host" validate:"required"`
 }
 
+type MysqlUserPasswordCheck struct {
+	MysqlUserDelete
+	NewHost string `json:"newHost" validate:"required"`
+}
+
 type MysqlUserUpdate struct {
 	Database    string `json:"database" validate:"required"`
 	Username    string `json:"username" validate:"required"`
@@ -413,12 +418,13 @@ type DatabaseInfo struct {
 }
 
 type DatabaseOption struct {
-	ID       uint   `json:"id"`
-	Type     string `json:"type"`
-	From     string `json:"from"`
-	Database string `json:"database"`
-	Version  string `json:"version"`
-	Address  string `json:"address"`
+	ID               uint   `json:"id"`
+	Type             string `json:"type"`
+	From             string `json:"from"`
+	Database         string `json:"database"`
+	Version          string `json:"version"`
+	Address          string `json:"address"`
+	ClusterInstallID uint   `json:"clusterInstallID,omitempty"`
 }
 
 type DatabaseItem struct {

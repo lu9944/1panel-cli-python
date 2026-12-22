@@ -17,8 +17,9 @@ export const searchApp = (req: App.AppReq) => {
 };
 
 export const getAppByKey = (key: string, node?: string) => {
-    const params = node ? `?operateNode=${node}` : '';
-    return http.get<App.AppDTO>('apps/' + key + `${params}`);
+    return http.get<App.AppDTO>('apps/' + key, node ? { operateNode: node } : undefined, {
+        headers: { CurrentNode: node },
+    });
 };
 
 export const getAppTags = () => {
@@ -78,7 +79,7 @@ export const getAppInstalledByID = (installID: number, node?: string) => {
 };
 
 export const installedOp = (op: App.AppInstalledOp, node?: string) => {
-    const params = node ? `?operateNode=${node}` : '';
+    const params = node ? `?operateNode=${encodeURIComponent(node)}` : '';
     return http.post<any>(`apps/installed/op${params}`, op, TimeoutEnum.T_40S);
 };
 
@@ -92,7 +93,7 @@ export const getAppService = (key: string | undefined, node?: string) => {
 };
 
 export const getAppUpdateVersions = (req: App.AppUpdateVersionReq, node?: string) => {
-    const params = node ? `?operateNode=${node}` : '';
+    const params = node ? `?operateNode=${encodeURIComponent(node)}` : '';
     return http.post<any>(`apps/installed/update/versions${params}`, req);
 };
 
@@ -100,9 +101,8 @@ export const getAppDefaultConfig = (key: string, name: string) => {
     return http.post<string>(`apps/installed/conf`, { type: key, name: name });
 };
 
-export const getAppInstallParams = (id: number, node?: string) => {
-    const params = node ? `?operateNode=${encodeURIComponent(node)}` : '';
-    return http.get<App.AppConfig>(`apps/installed/params/${id}${params}`);
+export const getAppInstallParams = (id: number, node?: string, view?: 'upgrade') => {
+    return http.get<App.AppConfig>(`apps/installed/params/${id}`, { operateNode: node, view });
 };
 
 export const updateAppInstallParams = (req: any) => {
@@ -154,6 +154,6 @@ export const updateLocalAppSyncConfig = (config: App.LocalAppSyncConfig) => {
     return http.post('/core/xpack/settings/app/local-sync', config);
 };
 
-export const dispatchLocalAppSync = (req: App.AppStoreSync) => {
-    return http.post('/core/xpack/settings/app/local-sync/dispatch', req);
+export const dispatchAppSync = (req: App.AppStoreSync & { type: App.AppSyncType }) => {
+    return http.post('/core/xpack/settings/app/sync/dispatch', req);
 };

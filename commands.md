@@ -1,16 +1,16 @@
-# 1panel-cli v2.5.1 命令速查(Python / 1Panel v2.5.1)
+# 1panel-cli v2.6.1 命令速查(Python / 1Panel v2.6.1)
 
 首次使用先运行 `1panel-cli init` 自动生成 `.env`(无需手填账号);然后运行 `1panel-cli doctor`,确认六项检查通过。所有命令支持全局参数 `--env <PATH>`、`--profile <NAME>`、`--node <NODE>`;节点也可由 `PANEL_NODE` 设置。全局参数放在子命令前后均可。
 
-> 本清单面向 1Panel v2.5.1 验证;旧版面板(v2.2.x)的旧防火墙接口与中间版本(带 `rules/check` 的统一接口)会自动探测并回退。v2.5.1 新增的虚拟机、GPU 组、容器镜像更新检查、PHP 扩展模板等接口暂无专用命令,可先用 `api list` / `api describe` 查询后通过 `api` 调用。
+> 本清单面向 1Panel v2.6.1 验证;旧版面板(v2.2.x)的旧防火墙接口与中间版本(带 `rules/check` 的统一接口)会自动探测并回退。v2.6.1 新增的主机网络管理、PostgreSQL 用户/授权、网站 DNS 记录、网站收藏/排序/批量切换 PHP、MySQL 用户密码检查等接口暂无专用命令,可先用 `api list` / `api describe` 查询后通过 `api` 调用。
 >
-> 请求失败或参数不确定时,阅读随技能附带的 1Panel v2.5.1 完整源码 `source/`:`api describe` 输出的 `sourcePath` 可直接定位文件(路由 `source/*/router/`、DTO `source/*/app/dto/`、行为 `source/*/app/service/`)。内置路由清单 `panel_cli/data/api-v2.5.1.json` 即由该源码生成。
+> 请求失败或参数不确定时,阅读随技能附带的 1Panel v2.6.1 完整源码 `source/`:`api describe` 输出的 `sourcePath` 可直接定位文件(路由 `source/*/router/`、DTO `source/*/app/dto/`、行为 `source/*/app/service/`)。内置路由清单 `panel_cli/data/api-v2.6.1.json` 即由该源码生成。
 
 ## 会话
 
 | 命令 | 说明 |
 |---|---|
-| `init [-o PATH] [--force] [--host HOST] [--print]` | **在本机自动探测面板并生成 .env**:执行 `sudo 1pctl user-info` 获取地址/用户/初始密码;密码已掩码时读取面板数据库(`/opt/1panel/db/*.db`)并用 `EncryptKey` 解密。本机 v2.5.1 的 DB 目录为 `0700 root`,CLI 会用 `sudo -n cat` 自动复制快照,无需手动填写 |
+| `init [-o PATH] [--force] [--host HOST] [--print]` | **在本机自动探测面板并生成 .env**:执行 `sudo 1pctl user-info` 获取地址/用户/初始密码;密码已掩码时读取面板数据库(`/opt/1panel/db/*.db`)并用 `EncryptKey` 解密。本机 v2.6.1 的 DB 目录仍为 `0700 root`,CLI 会用 `sudo -n cat` 自动复制快照,无需手动填写 |
 | `login` | 使用本地账号源登录,保存会话 |
 | `status` | 检查会话并显示面板版本/版本类型 |
 | `info` | 查看脱敏后的会话信息 |
@@ -43,6 +43,8 @@
 
 > 实例名即应用安装名。离线包中三应用以规范 key 注册(`mysql`/`redis`),若历史数据使用
 > `local` 前缀名称(如 `localmysql`),CLI 会自动互相解析,`--instance` 传任一写法均可。
+>
+> v2.6.1 新增 PostgreSQL 用户/授权接口(`databases/pg/users/search|update|del|password*`、`databases/pg/grants*` 等 9 条)与 MySQL 用户密码检查(`databases/users/password/check`),暂无专用命令,通过 `api` 调用;MySQL/PostgreSQL 数据库名与用户名不再允许 `*`。
 
 ## redis
 
@@ -76,6 +78,7 @@
 - **SPA 回退原理**：写入面板「自定义重写」(`/www/sites/<alias>/rewrite/<alias>.conf`),包含 `proxy_intercept_errors on`(必须,否则上游 404 不会触发 `error_page`)+ `error_page 404 = @spa_fallback`,回退到后端 `/index.html`;`/api` 等前缀、静态资源、隐藏路径保持原 404。
 - **删除网站报 `record not found`**（历史数据）:旧版面板的删除流程固定按 `openresty` 查询应用记录(本地应用 key 为 `localopenresty`)。配套离线包已让本地应用以规范 key 注册,不再触发;历史数据可用 `web delete <domain> --force`(备份 agent.db、临时改名后再删除并自动还原,需与面板同机)。
 - **应用 key / 实例名**:配套离线包注册规范 key(`openresty`/`mysql`/`redis`);历史数据可能是 `local*` 写法,CLI 的 `apps`/`db`/`redis` 命令会自动兼容两种写法。
+- **v2.6.1 新增网站接口**:DNS 记录管理(`websites/dns/record/{zones,search,del,update}` 等 5 条)、收藏(`websites/favorite`)、自定义排序(`websites/sort/update`)、批量切换 PHP 版本(`websites/php/version/batch`)可通过 `api` 调用;网站搜索 `orderBy` 不再接受 `favorite`(改为 `sort_order`,CLI `web list` 固定用 `primary_domain`,不受影响);域名对象新增可选 `allowFirewall`,HTTPS 新增可选 `httpsRedirectPort`。
 
 ## firewall
 
@@ -83,12 +86,12 @@ CLI 会自动探测四种接口形态:
 
 | 形态 | 探测依据 | 说明 |
 |---|---|---|
-| `v240`(1Panel v2.4.0+,含 v2.5.1) | `GET /hosts/firewall/rules/backups` 可用 | 删除规则提交 `targets`(`scope` + `instanceKey` + `observed`);新增 IPv6 开关/分族操作与规则备份 |
+| `v240`(1Panel v2.4.0+,含 v2.5.1/v2.6.1) | `GET /hosts/firewall/rules/backups` 可用 | 删除规则提交 `targets`(`scope` + `instanceKey` + `observed`);新增 IPv6 开关/分族操作与规则备份 |
 | `v231`(1Panel v2.3.2) | 有 `GET /hosts/firewall/settings`,无 `rules/check`、无 `rules/backups` | 统一规则接口;删除按 `uuids`;写操作返回 `taskID` |
 | `checked`(中间版本) | 有 `GET /hosts/firewall/settings` 且有 `rules/check` | 创建前先规则检查(`checkFlag`) |
 | `legacy`(v2.2.x) | 无 `/hosts/firewall/settings` | 旧门面接口(`/firewall/search|port|ip|forward|batch`) |
 
-v2.3.2+ 面板的写操作均为异步任务(规则创建/删除、端口转发、Docker 端口策略、防火墙启停),CLI 默认等待任务完成(轮询超时 60 秒)并显示成功或失败原因。v2.4.0 的规则清单项不再返回 `desired/state`,CLI 从 `observed.instanceKey` 与完整 `observed` 构造删除请求,并自动跳过白名单/受保护规则。
+v2.3.2+ 面板的写操作均为异步任务(规则创建/删除、端口转发、Docker 端口策略、防火墙启停),CLI 默认等待任务完成(轮询超时 60 秒)并显示成功或失败原因。v2.4.0+ 的规则清单项不再返回 `desired/state`,CLI 从 `observed.instanceKey` 与完整 `observed` 构造删除请求,并自动跳过白名单/受保护规则。v2.6.1 防火墙路由与 DTO 无变化,探测仍走 `v240` 分支。
 
 | 命令 | 说明 |
 |---|---|
@@ -122,9 +125,9 @@ v2.3.2+ 面板的写操作均为异步任务(规则创建/删除、端口转发�
 | `firewall docker deny <PORT> [--sources a,b] [--protocol P] [--desc X]` | 拒绝指定来源;省略 --sources 时拒绝所有来源 |
 | `firewall docker policy-del --uuid <UUID>` | 删除一条防护策略(等待异步任务) |
 
-v2.4.0 的 Docker 端口守护注意事项:
+v2.4.0+ 的 Docker 端口守护注意事项:
 
-- 写操作请求体为 `policies` 列表(按 `family/hostIP/hostPort/protocol/mode/sources`),CLI 已按端口地址族拆分 `--sources`;某个已发布地址族没有对应来源时会报错而不是静默跳过。v2.4.0 移除了策略 `description` 字段,CLI 不再提交该字段,`--desc` 在 v2.4.0 上不生效(旧版仍保留备注)。
+- 写操作请求体为 `policies` 列表(按 `family/hostIP/hostPort/protocol/mode/sources`),CLI 已按端口地址族拆分 `--sources`;某个已发布地址族没有对应来源时会报错而不是静默跳过。v2.4.0 移除了策略 `description` 字段,CLI 不再提交该字段,`--desc` 在 v2.4.0+ 上不生效(旧版仍保留备注)。
 - v2.4.0 新增 `accept_sources` / `accept_all` 两种导入策略模式,`firewall docker ports` 会显示对应中文说明。
 - 若端口流量由宿主机防火墙接管(`managementTarget=host_firewall`,例如宿主防火墙启用后 Docker userland proxy 处理的 IPv6 映射),Docker 守护策略对其无效;CLI 会跳过该端口并提示改用 `firewall port/ip` 规则。
 - v2.2.x 面板上执行 `firewall docker *` 会明确提示不支持。规则备份(`rules/backups`)、重置(`rules/reset`)、排序(`rules/reorder`)、分族操作(`family/operate`)与规则检查可通过 `api` 命令调用;v2.4.0 已移除规则同步(`rules/sync*`)。
@@ -140,7 +143,7 @@ v2.4.0 的 Docker 端口守护注意事项:
 | `api put <PATH> [--body JSON] [--body-file PATH]` | PUT,`--body-file -` 从标准输入读取 |
 | `api delete <PATH>` | DELETE |
 
-路径相对 `/api/v2`,请求自动带 Cookie、CSRF、`Accept-Language` 和 `CurrentNode`。内置清单由 1Panel `v2.5.1` 源码生成(866 条路由,Swagger 收录 794 条)。已在 v2.5.1 面板上全量核验:845 条实调正常、20 条已知副作用路由跳过(Swagger 已收录),共 865/866 可用;仅 `POST /ai/accounts/chat`(tag 最后一个提交新增)在官方发行包中未注册,调用会 404(详见兼容性文档)。`api describe` 支持用真实取值匹配参数路由(如 `websites/ca/1` 可匹配 `websites/ca/:id`);调用不存在的路由或方法不符时会给出明确报错,而不是打印 HTML。
+路径相对 `/api/v2`,请求自动带 Cookie、CSRF、`Accept-Language` 和 `CurrentNode`。内置清单由 1Panel `v2.6.1` 源码生成(897 条路由,Swagger 收录 802 条)。已在 v2.6.1 面板上全量核验:877 条实调正常、20 条已知副作用路由跳过(Swagger 已收录,Skipped 项均已确认注册),共 897/897 可用,无未注册路由;v2.5.1 缺失的 `POST /ai/accounts/chat` 在 v2.6.1 已注册可用(详见兼容性文档)。`api describe` 支持用真实取值匹配参数路由(如 `websites/ca/1` 可匹配 `websites/ca/:id`);调用不存在的路由或方法不符时会给出明确报错,而不是打印 HTML。
 
 响应默认脱敏:字段名命中 `privateKey` / `password` / `passwd` / `token` / `secret` / `accessKey` / `hmacKey` / `authorization` / `credential` 等,或值中出现 PEM 私钥块(`RSA/EC/OPENSSH/PGP ... PRIVATE KEY`),输出统一替换为 `***REDACTED***` / `***REDACTED PRIVATE KEY***`。确需原值(如读取证书私钥)时显式加全局参数 `--show-secrets`(或环境变量 `PANEL_CLI_SHOW_SECRETS=1`),并自行承担泄露风险;请求体含敏感内容时优先用 `--body-file`,不要让私钥出现在命令行参数里。
 
@@ -152,6 +155,11 @@ v2.4.0 的 Docker 端口守护注意事项:
 1panel-cli api list --filter vms
 1panel-cli api describe POST vms/search
 1panel-cli api get vms/environment
+1panel-cli api list --filter hosts/network
+1panel-cli api get hosts/network
+1panel-cli api describe POST databases/pg/users/search
+1panel-cli api describe POST websites/dns/record/search
+1panel-cli api get cronjobs/capabilities
 1panel-cli api post hosts/firewall/rules/search --body '{"page":1,"pageSize":20,"info":"","all":true,"scopes":[{"provider":"ufw","family":"ipv4","chain":"incoming","direction":"input"}]}'
 1panel-cli api post apps/search --body '{"page":1,"pageSize":10}'
 

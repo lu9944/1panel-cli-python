@@ -1,22 +1,21 @@
 <template>
-    <DialogPro
+    <DrawerPro
         v-model="dialogVisible"
-        :title="$t(props.viewOnly ? 'database.authorizedUsers' : 'database.authorizationManagement')"
-        size="large"
+        :header="$t(props.viewOnly ? 'database.authorizedUsers' : 'database.authorizationManagement')"
+        :resource="form.db"
+        size="50%"
     >
         <div v-loading="loading">
             <div v-if="!props.viewOnly" class="authorization-toolbar">
-                <el-button type="primary" @click="openAddDialog">
+                <el-button v-permission type="primary" @click="openAddDialog">
                     {{ $t('database.addUserAuthorization') }}
                 </el-button>
             </div>
-            <el-table
-                :tooltip-options="TABLE_OVERFLOW_TOOLTIP_OPTIONS"
-                :data="authorizedUsers"
-                :empty-text="$t('commons.msg.noneData')"
-            >
-                <el-table-column :label="$t('commons.table.user')" show-overflow-tooltip min-width="180">
-                    <template #default="{ row }">{{ row.username }}@{{ row.host }}</template>
+            <ComplexTable :data="authorizedUsers" :heightDiff="260">
+                <el-table-column :label="$t('commons.table.user')" min-width="180">
+                    <template #default="{ row }">
+                        <MysqlUserInfo :username="row.username" :host="row.host" />
+                    </template>
                 </el-table-column>
                 <el-table-column :label="$t('commons.login.password')" prop="password" min-width="180">
                     <template #default="{ row }">
@@ -50,19 +49,19 @@
                 />
                 <el-table-column v-if="!props.viewOnly" :label="$t('commons.table.operate')" width="100" fixed="right">
                     <template #default="{ row }">
-                        <el-button link type="primary" @click="revokeAuthorization(row)">
+                        <el-button v-permission link type="primary" @click="revokeAuthorization(row)">
                             {{ $t('database.revokeAuthorization') }}
                         </el-button>
                     </template>
                 </el-table-column>
-            </el-table>
+            </ComplexTable>
         </div>
         <template #footer>
             <el-button @click="dialogVisible = false" :disabled="loading">
                 {{ $t('commons.button.close') }}
             </el-button>
         </template>
-    </DialogPro>
+    </DrawerPro>
 
     <DialogPro
         v-if="!props.viewOnly"
@@ -84,10 +83,14 @@
             <el-form-item v-if="form.mode === 'select'" :label="$t('commons.login.username')" prop="userKey">
                 <el-select
                     v-model="form.userKey"
+                    class="mysql-user-select"
                     filterable
                     popper-class="mysql-bind-user-select-popper"
                     @change="syncUser"
                 >
+                    <template #label>
+                        <MysqlUserInfo :username="form.username" :host="form.host" />
+                    </template>
                     <el-option
                         v-for="item in availableUsers"
                         :key="item.username + '@' + item.host"
@@ -97,9 +100,7 @@
                     >
                         <div class="user-option-row">
                             <div class="user-option">
-                                <span class="user-option-title">
-                                    {{ item.username }} - {{ permissionLabel(item.host) }}
-                                </span>
+                                <MysqlUserInfo :username="item.username" :host="item.host" />
                                 <span v-if="item.description" class="user-option-description">
                                     {{ item.description }}
                                 </span>
@@ -164,8 +165,8 @@
 </template>
 
 <script lang="ts" setup>
-import { TABLE_OVERFLOW_TOOLTIP_OPTIONS } from '@/components/table/shared';
-import { computed, reactive, ref } from 'vue';
+import { computed, reactive, ref, h } from 'vue';
+import MysqlUserInfo from '../components/user-info.vue';
 import { ElMessageBox } from 'element-plus';
 import Tooltip from '@/components/tooltip/index.vue';
 import i18n from '@/lang';
@@ -351,7 +352,10 @@ const submit = async () => {
 
 const revokeAuthorization = (user: Database.MysqlUser) => {
     ElMessageBox.confirm(
-        i18n.global.t('database.revokeAuthorizationHelper', [`${user.username}@${user.host}`, form.db]),
+        h('div', [
+            h(MysqlUserInfo, { username: user.username, host: user.host }),
+            h('p', i18n.global.t('database.revokeAuthorizationHelper', [user.username, form.db])),
+        ]),
         i18n.global.t('commons.msg.infoTitle'),
         {
             confirmButtonText: i18n.global.t('commons.button.confirm'),
@@ -382,6 +386,9 @@ defineExpose({
 </script>
 
 <style lang="scss" scoped>
+.mysql-user-select :deep(.el-select__wrapper) {
+    min-height: 52px;
+}
 .authorization-toolbar {
     display: flex;
     margin-bottom: 12px;
@@ -424,11 +431,6 @@ defineExpose({
     min-height: 40px;
     padding: 4px 0;
     line-height: 18px;
-}
-.user-option-title {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
 }
 .user-option-description {
     margin-top: 3px;

@@ -18,6 +18,8 @@ import (
 	"github.com/1Panel-dev/1Panel/core/init/proxy"
 	psessionUtils "github.com/1Panel-dev/1Panel/core/init/session/psession"
 	"github.com/1Panel-dev/1Panel/core/middleware"
+	rou "github.com/1Panel-dev/1Panel/core/router"
+	"github.com/1Panel-dev/1Panel/core/utils/clusteraccess"
 	"github.com/1Panel-dev/1Panel/core/utils/mcpapi"
 	"github.com/1Panel-dev/1Panel/core/utils/req_helper/proxy_local"
 	terminalsession "github.com/1Panel-dev/1Panel/core/utils/terminal_session"
@@ -52,6 +54,7 @@ func Proxy(policies ...agentProxyPolicy) gin.HandlerFunc {
 			c.AbortWithStatus(http.StatusForbidden)
 			return
 		}
+		var authenticatedNode string
 		if _, owner, ok := mcpapi.Identity(c.Request); ok {
 			nodeID, _ := mcpapi.NodeID(c.Request)
 			provider, supported := xpack.AuthProvider.(providers.MCPAPIAuthorizer)
@@ -72,6 +75,7 @@ func Proxy(policies ...agentProxyPolicy) gin.HandlerFunc {
 				return
 			}
 			c.Request.Header.Set("CurrentNode", url.QueryEscape(nodeName))
+			authenticatedNode = nodeName
 			mcpapi.SetForwardedHeaders(c.Request.Header, c.Request)
 		}
 		reqPath := c.Request.URL.Path
@@ -117,12 +121,31 @@ func Proxy(policies ...agentProxyPolicy) gin.HandlerFunc {
 			helper.ErrorWithDetail(c, http.StatusForbidden, "ErrProxy", errInternalOnlyAgentEndpoint)
 			return
 		}
+		if useLocalAgent && rou.InterceptClusterBackupAlertLogs(c) {
+			c.Abort()
+			return
+		}
 		for _, policy := range policies {
 			if policy.grant != nil {
 				policy.grant(c, useLocalAgent)
 				if c.IsAborted() {
 					return
 				}
+			}
+		}
+		passwordNode := currentNode
+		if authenticatedNode != "" {
+			passwordNode = authenticatedNode
+		}
+		if rou.InterceptClusterDatabasePassword(c, passwordNode) {
+			c.Abort()
+			return
+		}
+
+		if authorizer, ok := xpack.AuthProvider.(clusteraccess.Authorizer); ok {
+			if err := clusteraccess.PrepareParameterResponse(c, currentNode, authorizer); err != nil {
+				helper.BadRequest(c, err)
+				return
 			}
 		}
 
@@ -158,6 +181,7 @@ func isInternalOnlyAgentEndpoint(reqPath string) bool {
 	return normalizedPath == "/api/v2/xpack/alert/offline/email" ||
 		strings.HasPrefix(normalizedPath, "/api/v2/internal/mcp/") ||
 		strings.HasPrefix(normalizedPath, "/api/v2/internal/ops-report/") ||
+		strings.HasPrefix(normalizedPath, "/api/v2/internal/cluster/") ||
 		normalizedPath == "/api/v2/xpack/alert/offline/webhook" ||
 		normalizedPath == "/api/v2/hosts/firewall/port" ||
 		normalizedPath == "/api/v2/internal/terminal/sessions/revoke" ||

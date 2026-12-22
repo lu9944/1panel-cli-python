@@ -66,6 +66,7 @@ export namespace Toolbox {
         findTime: string;
         banAction: string;
         logPath: string;
+        mode: string;
     }
 
     export interface Fail2banSearch {
@@ -121,6 +122,7 @@ export namespace Toolbox {
     }
 
     export interface ClamBaseInfo {
+        canScan?: boolean;
         version: string;
         isActive: boolean;
         isExist: boolean;

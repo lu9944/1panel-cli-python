@@ -98,6 +98,15 @@ func (b *BaseApi) UploadContainerFile(c *gin.Context) {
 	containerIDs := form.Value["containerID"]
 	paths := form.Value["path"]
 	uploadFiles := form.File["file"]
+	logValues := make(map[string]string)
+	if len(containerIDs) > 0 {
+		logValues["containerID"] = containerIDs[0]
+	}
+	if len(paths) > 0 {
+		logValues["path"] = paths[0]
+	}
+	helper.SetOperationLogValues(c, logValues)
+
 	if len(containerIDs) == 0 || len(paths) == 0 || len(uploadFiles) == 0 {
 		helper.BadRequest(c, errors.New("invalid container file upload params"))
 		return
@@ -263,13 +272,13 @@ func (b *BaseApi) LoadContainerStatus(c *gin.Context) {
 // @Tags Container Compose
 // @Summary Page composes
 // @Accept json
-// @Param request body dto.SearchWithPage true "request"
+// @Param request body dto.PageCompose true "request"
 // @Success 200 {object} dto.PageResult
 // @Security ApiKeyAuth
 // @Security Timestamp
 // @Router /containers/compose/search [post]
 func (b *BaseApi) SearchCompose(c *gin.Context) {
-	var req dto.SearchWithPage
+	var req dto.PageCompose
 	if err := helper.CheckBindAndValidate(&req, c); err != nil {
 		return
 	}
